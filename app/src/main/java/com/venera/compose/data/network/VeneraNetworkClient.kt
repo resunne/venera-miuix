@@ -1,16 +1,25 @@
 package com.venera.compose.data.network
 
 import android.content.Context
+import com.venera.compose.data.platform.NoInteractiveBypassTag
 import com.venera.compose.data.prefs.VeneraPreferences
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import java.io.IOException
+import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 /**
  * Venera 核心统一网络引擎（支持运行时重建客户端以应用代理配置）。
@@ -133,7 +142,39 @@ class VeneraNetworkClient private constructor(private val context: Context) {
     /** 在网络偏好变更后调用，使后续请求走新客户端 */
     fun rebuildClient() {
         _okHttpClient = buildClient()
+        // 下载那只派生自共享客户端，重建后必须一起失效，否则改了代理/UA，大文件仍走旧配置。
+        _downloadClient = null
     }
+
+    /**
+     * 下载专用客户端：与共享客户端**同一套** Cookie / 拦截器 / 代理 / DNS / 优选 IP，
+     * 只把「整笔时限」放开。
+     *
+     * 共享那只是为「33 源并发检索」调的：`callTimeout(45s)` 是**整笔**（含读完正文）的硬顶。
+     * 拿它下原片是另一回事 —— 26 MB 视频在 5 Mbps 上就要 40 秒以上，慢网必然撞线，
+     * 报出来只是一句 `InterruptedIOException`，看起来像"站方不给"。
+     * 读超时仍收紧（60s）：真卡住要能被发现，不能无限等。
+     *
+     * `newBuilder()` 共享连接池、调度器与拦截器链，所以这里不会多开一份 CookieJar，
+     * 也不会绕开限速/过盾那几层。
+     */
+    private fun downloadClient(): OkHttpClient {
+        _downloadClient?.let { return it }
+        return synchronized(this) {
+            _downloadClient ?: okHttpClient.newBuilder()
+                // 整笔上限放到 10 分钟，不是"不设"：26 MB 原片在 0.5 Mbps 上要 7 分钟，
+                // 留一倍余量够用；而**不设**就等于没有任何东西能打断一次卡死的读 ——
+                // 信号量名额被永久占住，后面排队的任务全部变成永远转圈。
+                // 共享那只的 45 秒对检索合适，对下载太短，两者各取各的。
+                .callTimeout(10, TimeUnit.MINUTES)
+                .readTimeout(60, TimeUnit.SECONDS)
+                .build()
+                .also { _downloadClient = it }
+        }
+    }
+
+    @Volatile
+    private var _downloadClient: OkHttpClient? = null
 
     /**
      * HTTP 响应缓存当前占用字节数。
@@ -183,6 +224,12 @@ class VeneraNetworkClient private constructor(private val context: Context) {
         }
     }
 
+    /**
+     * 把整份正文攒成 `ByteArray`。
+     *
+     * **只适合小正文**（几十 KB 的 JSON / 接口回包）。原图/原片请走 [downloadTo]：
+     * 这条路上 26 MB 的视频会同时占住 OkHttp 的缓冲和交回来的数组。
+     */
     suspend fun downloadBytes(url: String, referer: String? = null): ByteArray = withContext(Dispatchers.IO) {
         val reqBuilder = Request.Builder().url(url)
         if (referer != null) {
@@ -193,7 +240,88 @@ class VeneraNetworkClient private constructor(private val context: Context) {
         }
     }
 
+    /**
+     * **流式**下载：把响应体直接写进 [out]，全程只在内存里过一个 64KB 缓冲区。
+     *
+     * 与 [downloadBytes] 的分工：那个把整份攒成 `ByteArray` 交回来，适合几十 KB 的 JSON / 小图；
+     * 原片是 16~26 MB 的量级，攒两份（OkHttp 的缓冲 + 交回去的数组）在低端机上就是一次 OOM。
+     *
+     * 口径与其余几条路一致：非 2xx 一律抛（[HttpBodyVerdict] —— 403 的挑战页不许当正文落盘）；
+     * `use` 关响应。0 字节**不在这里**判死，交回写入字节数由调用方按自己的档位判
+     * （画廊那边把 0 字节当失败）。
+     *
+     * [onProgress] 每读完一块回调一次；`total` 取 `Content-Length`，站方没给时是 -1。
+     * 它跑在 IO 线程上，回调里别做重活（画廊那边只往一个 StateFlow 写数值）。
+     */
+    suspend fun downloadTo(
+        url: String,
+        out: OutputStream,
+        referer: String? = null,
+        onProgress: ((received: Long, total: Long) -> Unit)? = null,
+    ): Long = withContext(Dispatchers.IO) {
+        val reqBuilder = Request.Builder().url(url)
+        if (referer != null) {
+            reqBuilder.header("Referer", referer)
+        }
+        val call = downloadClient().newCall(
+            reqBuilder
+                // 下载**不弹过盾窗口**（与日榜、画师页同一条判据）：它是后台动作，
+                // 没有"用户正盯着一个 WebView 等它过盾"的场景。挂在那里等交互的结果是
+                // `runBlocking { bypass().await() }` 无限期占住一条 IO 线程 + 一个下载名额，
+                // 名额用光之后整队就再也不动了（表现正是"一直等待"）。
+                // 撞盾就如实 403 失败，重试由上层按 4xx 直接放弃，不陪着挂。
+                .tag(NoInteractiveBypassTag::class.java, NoInteractiveBypassTag())
+                .build()
+        )
+        call.awaitResponse().use { response ->
+            HttpBodyVerdict.body(response.code, "GET", url) {
+                val body = response.body ?: throw IOException("站方没给正文")
+                val total = body.contentLength()
+                var received = 0L
+                body.byteStream().use { input ->
+                    val buffer = ByteArray(DOWNLOAD_BUFFER_BYTES)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        if (read == 0) continue
+                        out.write(buffer, 0, read)
+                        received += read
+                        onProgress?.invoke(received, total)
+                    }
+                }
+                out.flush()
+                received
+            }
+        }
+    }
+
+    /**
+     * 等响应，并让**协程取消**真的掐得断这次调用。
+     *
+     * `execute()` 是阻塞的：协程被取消它根本不知道，线程照样把 body 读到超时为止 ——
+     * 表现就是「点了取消，圈还在转，后面排队的也不动」（下载名额还挂在它手上）。
+     * `enqueue` + [suspendCancellableCoroutine] 把这两件事接起来：
+     * 取消 → `invokeOnCancellation` → `Call.cancel()` → socket 关掉 → 阻塞的 read 立刻抛。
+     *
+     * 已经取消却还是回了响应时把 body 关掉：那是要还回连接池的，不能就这么扔着。
+     */
+    private suspend fun Call.awaitResponse(): Response = suspendCancellableCoroutine { cont ->
+        cont.invokeOnCancellation { runCatching { cancel() } }
+        enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (!cont.isCancelled) cont.resumeWithException(e)
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                if (cont.isCancelled) response.close() else cont.resume(response)
+            }
+        })
+    }
+
     companion object {
+        /** 流式下载的搬运块大小。64KB：再大对吞吐没意义，再小会把这颗循环变成热点。 */
+        private const val DOWNLOAD_BUFFER_BYTES = 64 * 1024
+
         /** HTTP 响应缓存的目录名（`cacheDir` 下）。分桶统计读同一颗名，不留第二串字面量。 */
         const val HTTP_CACHE_DIR_NAME = "venera_http_cache"
 

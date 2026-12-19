@@ -173,6 +173,13 @@ interface GalleryPreferences {
 
     /** 「画成水彩」入口开关（Beta，默认关）：见 VeneraPreferences 该条说明。 */
     val galleryWatercolorBeta: StateFlow<Boolean>
+
+    /**
+     * 大图页下载成功时是否弹系统 Toast。默认**关**：关掉后静默保存，
+     * 失败提示不受这枚开关影响（见 VeneraPreferences 该条说明）。
+     */
+    val galleryDownloadToast: StateFlow<Boolean>
+
     val pixivPreviewQuality: StateFlow<PixivImageQuality>
 }
 

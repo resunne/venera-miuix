@@ -15,6 +15,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.Link
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -62,8 +63,8 @@ import com.venera.compose.ui.tokens.LocalBottomBarClearance
  *
  * ## 与本地漫画那面墙的区别（不是遗漏）
  *
- * - **不做多选搬运**：本地漫画那边有收藏夹、有移动/复制/导出，画廊这批是单层平铺，
- *   摆一套多选工具条只会有"移到哪"这一个真动作，不够摆一条工具条。
+ * - **不做多选搬运**：本地漫画那边有收藏夹、有移动/复制/导出，画廊这批是单层平铺；
+ *   多选条上只摆这个面板自己有的真动作 —— 复制链接与移除。
  * - **不做比例回填**：两站的 JSON 直接带中间档宽高，摆放前就知道高度（见卡片注释）。
  * - **没有加载态**：收藏档是本地文件，[GalleryFavoritesStore] 在构造时同步读完，
  *   第一帧就有内容。摆一个转圈只会是"假装在加载"。
@@ -232,6 +233,23 @@ fun GalleryFavoritesBody(
                         bottom = tokens.spacing.space8 + LocalBottomBarClearance.current,
                     ),
             ) {
+                MultiSelectBarAction(
+                    icon = Icons.Outlined.Link,
+                    label = "复制链接",
+                    onClick = {
+                        // 按墙上的顺序逐行交出去；取的是 pageUrl（本站单页地址），
+                        // 不是 source（画师出处）—— 与大图页那颗「复制链接」同一口径。
+                        val links = wall.cards
+                            .asSequence()
+                            .map { it.post }
+                            .filter { multi.contains(it.uid) }
+                            .map { it.pageUrl }
+                            .joinToString("\n")
+                        // 复制不是破坏性动作：退出多选留给用户自己的关闭钮，
+                        // 这样复制完还能接着改选、移除。
+                        if (links.isNotEmpty()) copyToClipboard(context, "链接", links)
+                    },
+                )
                 MultiSelectBarAction(
                     icon = Icons.Outlined.Delete,
                     label = "移除",

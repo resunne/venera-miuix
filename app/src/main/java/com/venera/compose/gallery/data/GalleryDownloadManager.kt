@@ -4,8 +4,11 @@ import android.content.Context
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import com.venera.compose.data.platform.android.AndroidKeyValueStore
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -57,6 +60,15 @@ class GalleryDownloadManager private constructor(private val context: Context) :
     /** 限制同时落盘的下载任务数，避免连点多张时原图请求齐发撞上源站限流（pixiv 429） */
     private val downloadSlots = Semaphore(3)
 
+    /**
+     * 在跑（或正排着队等信号量）的任务 id → 那笔协程。
+     *
+     * 只有它是可取消的：`Semaphore.withPermit` 和 `GallerySaver.save` 都不持有句柄，
+     * 想掐断一次已经发出去的请求，必须拿得到那个 [Job]（它的取消会一路走到 OkHttp 的
+     * `Call.cancel()`，见 [VeneraNetworkClient.downloadTo]）。
+     */
+    private val runningJobs = ConcurrentHashMap<String, Job>()
+
     private val _tasks = MutableStateFlow<List<GalleryDownloadTask>>(emptyList())
     val tasks: StateFlow<List<GalleryDownloadTask>> = _tasks.asStateFlow()
 
@@ -69,7 +81,26 @@ class GalleryDownloadManager private constructor(private val context: Context) :
         try {
             val type = object : TypeToken<List<GalleryDownloadTask>>() {}.type
             val list = gson.fromJson<List<GalleryDownloadTask>>(raw, type) ?: emptyList()
-            _tasks.value = list
+            // ── 孤儿任务回收：进程刚起来时**不可能**有活着的下载协程 ──
+            // RUNNING 是"有一笔协程正拿着信号量在跑"的状态，而协程活在进程里；
+            // 进程被杀（切后台被回收、鸿蒙兼容层里更常见）之后，磁盘上留下的 RUNNING
+            // 记录没有任何人接着跑 —— 读回来就是"6 个任务等待中"、六个圈永远转，
+            // 而 UI 只给 FAILED 那条路发重试入口，用户连重来一次都点不到。
+            //
+            // 这条判据只在本对象第一次构造时成立（`init` 早于任何 `enqueue`），
+            // 所以"读到的 RUNNING 一定是残留"这句话不会误伤正在跑的活任务。
+            val recovered = list.map { task ->
+                if (task.status == GalleryDownloadStatus.RUNNING) {
+                    task.copy(
+                        status = GalleryDownloadStatus.FAILED,
+                        errorMessage = "上次没下完（应用被关掉过），点重试接着下",
+                    )
+                } else {
+                    task
+                }
+            }
+            _tasks.value = recovered
+            if (recovered != list) saveTasks()
         } catch (_: Exception) {
             _tasks.value = emptyList()
         }
@@ -134,24 +165,58 @@ class GalleryDownloadManager private constructor(private val context: Context) :
         _tasks.value = updated
         saveTasks()
 
-        scope.launch {
-            downloadSlots.withPermit {
-                val result = GallerySaver.save(
-                    context = context,
-                    post = post,
-                    title = title,
-                    userId = userId,
-                    artistName = artistName,
-                )
-                updateTaskResult(taskId, result)
-                withContext(Dispatchers.Main) {
-                    onDone?.invoke(result)
-                }
-            }
+        launchDownload(taskId, onDone) {
+            GallerySaver.save(
+                context = context,
+                post = post,
+                title = title,
+                userId = userId,
+                artistName = artistName,
+            )
         }
 
         return task
     }
+
+    /**
+     * 起一笔下载并把它的 [Job] 记进 [runningJobs]。
+     *
+     * 登记是**取消**的前提：信号量只负责排队，手里没有任何可取消的句柄；
+     * 没有这张表，[cancel] 就只剩"把记录删掉"，而 socket 还在读到 10 分钟超时才松手。
+     *
+     * `CoroutineStart.LAZY` 不是风格问题：先把 job 放进表、再 `start()`。
+     * 反过来（先 launch 再登记）短任务可能在赋值之前就跑完、在 finally 里摘过一次，
+     * 我们又把它塞回去 —— 表里于是留下一条永远清不掉的"在跑"。
+     */
+    private fun launchDownload(
+        taskId: String,
+        onDone: ((Result<GallerySaver.Saved>) -> Unit)? = null,
+        block: suspend () -> Result<GallerySaver.Saved>,
+    ) {
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                downloadSlots.withPermit {
+                    val result = block()
+                    updateTaskResult(taskId, result)
+                    if (onDone != null) {
+                        withContext(Dispatchers.Main) { onDone(result) }
+                    }
+                }
+            } finally {
+                runningJobs.remove(taskId)
+            }
+        }
+        runningJobs[taskId] = job
+        job.start()
+    }
+
+    /**
+     * 取消这一笔。
+     *
+     * 与 [delete] 是**同一组动作**（掐连接 + 撤记录），分成两个名字是因为界面上是两句话：
+     * 「这一笔不要了」与「把记录清掉」。实现不留第二份，否则迟早只改一处。
+     */
+    fun cancel(taskId: String) = delete(taskId)
 
     /**
      * 重试下载失败的任务。
@@ -164,17 +229,14 @@ class GalleryDownloadManager private constructor(private val context: Context) :
         _tasks.value = updated
         saveTasks()
 
-        scope.launch {
-            downloadSlots.withPermit {
-                val result = GallerySaver.save(
-                    context = context,
-                    post = task.post,
-                    title = task.title,
-                    userId = task.userId,
-                    artistName = task.artistName,
-                )
-                updateTaskResult(taskId, result)
-            }
+        launchDownload(taskId) {
+            GallerySaver.save(
+                context = context,
+                post = task.post,
+                title = task.title,
+                userId = task.userId,
+                artistName = task.artistName,
+            )
         }
     }
 
@@ -205,12 +267,23 @@ class GalleryDownloadManager private constructor(private val context: Context) :
         saveTasks()
     }
 
+    /**
+     * 撤掉一条记录。
+     *
+     * **必须先掐连接**：从前这里只删记录，在途那一笔会继续把 26 MB 读完、还占着一个下载名额，
+     * 而界面上已经找不到它了 —— "删了但还在下"是最难跟用户解释的一种状态。
+     * 掐连接靠的是 [runningJobs] 里那个 Job：取消它 → `downloadTo` 的
+     * `invokeOnCancellation` → OkHttp 的 `Call.cancel()` → 阻塞中的 read 立刻抛。
+     */
     fun delete(taskId: String) {
+        runningJobs.remove(taskId)?.cancel()
         _tasks.value = _tasks.value.filterNot { it.id == taskId }
         saveTasks()
     }
 
     fun deleteBatch(taskIds: Set<String>) {
+        // 批量删同理：勾选里混着在途的任务时，删掉记录不等于停下载。
+        taskIds.forEach { runningJobs.remove(it)?.cancel() }
         _tasks.value = _tasks.value.filterNot { it.id in taskIds }
         saveTasks()
     }

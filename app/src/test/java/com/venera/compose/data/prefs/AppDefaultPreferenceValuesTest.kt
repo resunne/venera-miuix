@@ -136,6 +136,12 @@ class AppDefaultPreferenceValuesTest {
         assertTrue(lineWith("KEY_GALLERY_WATERCOLOR_BETA").contains("false"))
     }
 
+    /** 下载完成提示默认关：那条 Toast 压在画面与底栏上，关着才不打断浏览。 */
+    @Test
+    fun `下载完成提示默认关闭`() {
+        assertTrue(lineWith("KEY_GALLERY_DOWNLOAD_TOAST").contains("false"))
+    }
+
     /**
      * 翻页特效默认**关闭（NONE）**：与图片增强总开关、内容层材质同口径 —— 升级后所有人看到的
      * 翻页行为与改动前逐像素一致。默认串必须是 `fromKey` 认得的键，否则会静默退到 NONE

@@ -152,6 +152,8 @@ private const val SHEET_SETTLE_WATCHDOG = true
  * 三处**刻意不合并**的：
  * - 「出处」与「本站地址」是**两个不同的地址**（一个在 pixiv、一个在本站），各占一行。
  * - 每一行都留着**复制**钮：底部条那枚「复制链接」复制的是本站地址，带不出出处那一串。
+ *   大图页底栏那颗「复制链接」是**第二行那一串**的快捷入口（见 [GalleryViewerToolbar]）——
+ *   快捷入口只是省一层面板，面板里这两行照旧，一处都没撤。
  * - 事实网格里**没有值的格子直接不摆**（`width/height` 为 0、`md5` 为空、站方没给 `fav_count`），
  *   不摆 `0×0` 那种"看着像读数其实是没有"。这一条与上一版同一口径，只是从"少一行"变成"少一格"。
  *
@@ -595,6 +597,11 @@ private fun RowScope.GalleryFactCell(cell: FactCell) {
 
 /**
  * 来源链接：**一块 [SheetBlock]，两行"徽标 + 抬头 + 完整地址 + [复制][打开]"**。
+ *
+ * 两行**都留着复制**：第一行是 `post.source`（画师出处，多半是 pixiv / twitter 那条），
+ * 第二行是 `post.pageUrl`（**本站帖子地址**）。大图页底栏那颗「复制链接」是第二行的快捷入口
+ * （[GalleryViewerToolbar]），省的是"开一层半模态再找这一行"的三道手 —— 面板里这一行照旧，
+ * 没有撤（两处给的是同一个串，谁也不会读到不一样的东西）。
  *
  * 不是另存的一份元数据 —— 推不出来的那一档只摆域名（`GalleryArtistLinks.hostLabel` 的现有口径），
  * 绝不硬凑一个编号。
@@ -1227,7 +1234,11 @@ internal fun GalleryTagChip(
     }
 }
 
-private fun copyToClipboard(context: Context, label: String, value: String) {
+/**
+ * 复制 + toast。**internal 而不是 private**：大图页底栏那颗「复制链接」用的是同一份
+ * （[GalleryViewerToolbar] 的 `onCopyLink`），两处各写一句 toast 就会在改文案时只改一处。
+ */
+internal fun copyToClipboard(context: Context, label: String, value: String) {
     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
     clipboard.setPrimaryClip(ClipData.newPlainText(label, value))
     Toast.makeText(context, "已复制$label", Toast.LENGTH_SHORT).show()

@@ -263,9 +263,15 @@ fun GalleryPostScreen(
 
     var showChrome by rememberSaveable(site.name, postId) { mutableStateOf(true) }
     var infoOpen by rememberSaveable(site.name, postId) { mutableStateOf(false) }
-    var saving by remember { mutableStateOf(false) }
-    /** 分享在途：视频原片可能几十 MB，防重复点击并发下载同一份。 */
-    var sharing by remember { mutableStateOf(false) }
+    /**
+     * 下载 / 分享在途的闸：**按逐页身份记**（[GalleryPost.viewerKey]），不是整屏一枚布尔。
+     *
+     * 这一屏是 pager，一屏里翻的是好几张图。整屏一枚的时候，第 1 张在下载就把第 2 张那一格
+     * 也染成转圈并吃掉点击 —— 用户读到的是"我翻了一页，这颗钮自己卡住了"。
+     * 分享同理：要防的是**同一份原档**被并发取两次，不是把整屏一起禁掉。
+     */
+    val savingKeys = remember { mutableStateMapOf<String, Boolean>() }
+    val sharingKeys = remember { mutableStateMapOf<String, Boolean>() }
     // ── 水彩绘制浮层：非空即"正在画这张图" ──
     // 它盖住整页，所以连播（信息面板开着不翻的那一条判据同款）、
     // 音量键翻页都以"浮层开着"为前提让位 —— 人在看画的时候不该被翻走。
@@ -988,40 +994,75 @@ fun GalleryPostScreen(
      * 分享一条**原档**（图或视频）+ 单页链接。
      *
      * 三条口径与"失败必须出声"的理由都写在那颗的头注里。这里只留本宿主的三件事：
-     * 震动、防重入的 [sharing] 旗（视频原片 16~26 MB，取档要真下载一次）、以及把旗收回。
+     * 震动、防重入的 [sharingKeys] 旗（视频原片 16~26 MB，取档要真下载一次）、以及把旗收回。
+     *
+     * 旗按**逐页身份**记（理由见 [sharingKeys] 那一段）：翻到下一张，那一格照样能按。
+     * 收回放在 `finally` 里：取档抛错或被取消时，留在"转圈"上的钮就是一颗永远点不动的钮。
      */
     fun share(target: GalleryPost) {
+        val key = target.viewerKey
+        if (sharingKeys[key] == true) return
         view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-        if (sharing) return
-        sharing = true
+        sharingKeys[key] = true
         scope.launch {
-            // 动作本体在 [shareGalleryPost]：墙上长按走的是同一份，别在这儿留第二份实现。
-            shareGalleryPost(context, target)
-            sharing = false
+            try {
+                // 动作本体在 [shareGalleryPost]：墙上长按走的是同一份，别在这儿留第二份实现。
+                shareGalleryPost(context, target)
+            } finally {
+                sharingKeys.remove(key)
+            }
         }
     }
 
+    /**
+     * 把这一张的原档存下来。
+     *
+     * 闸按**逐页身份**记（[savingKeys]），与上面那颗同理：整屏一枚布尔会让"第 1 张在下载"
+     * 连坐第 2 张的钮，那正是"下载时按钮像被卡住"的成因。
+     *
+     * 两道兜底都只为让旗一定收得回来：
+     * - 端口为空时**出声**并直接返回、不置旗 —— 从前是 `downloads?.enqueue(...)`，
+     *   一旦为空就整段跳过，旗永远留在 true 上，那颗钮从此一直转圈、再也点不动。
+     * - 入队同步抛出时也把旗收回（正常路径由回调收）。
+     */
     fun download(target: GalleryPost) {
-        if (saving) return
+        val key = target.viewerKey
+        if (savingKeys[key] == true) return
         view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-        saving = true
+        val queue = GalleryPorts.of(context).downloads
+        if (queue == null) {
+            Toast.makeText(context, "这个构建没有下载通道", Toast.LENGTH_SHORT).show()
+            return
+        }
         val artist = artistNames.firstOrNull()
-        GalleryPorts.of(context).downloads?.enqueue(
-            post = target,
-            artistName = artist,
-        ) { outcome ->
-            saving = false
-            outcome.onSuccess {
-                Toast.makeText(
-                    context,
-                    "已保存 " + it.path + " · " + "%.1f".format(it.bytesSaved / 1024.0 / 1024.0) + " MB",
-                    Toast.LENGTH_LONG,
-                ).show()
-            }.onFailure { e ->
-                android.util.Log.w("VeneraDebug", "save gallery post failed", e)
-                Toast.makeText(context, "保存没成功 🥲 看一眼存储空间再试一次", Toast.LENGTH_LONG).show()
+        savingKeys[key] = true
+        val submitted = runCatching {
+            queue.enqueue(
+                post = target,
+                artistName = artist,
+            ) { outcome ->
+                savingKeys.remove(key)
+                outcome.onSuccess {
+                    // 默认关：成功提示会盖住底栏和画面，还连续排队；要它的人去「设置 → 画廊 → 下载」打开。
+                    // 读 StateFlow 当前值而不是组合期快照：入队后现改开关也能立刻生效。
+                    if (prefs.galleryDownloadToast.value) {
+                        Toast.makeText(
+                            context,
+                            "已保存 " + it.path + " · " + "%.1f".format(it.bytesSaved / 1024.0 / 1024.0) + " MB",
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    }
+                }.onFailure { e ->
+                    android.util.Log.w("VeneraDebug", "save gallery post failed", e)
+                    // 真实成因要出现在屏上：这条链路会分三档失败 —— 网络取不到 / 权限不给 /
+                    // 目录写不进。只说"看一眼存储空间"，前两档的人会往错的方向找
+                    // （鸿蒙兼容层里那台就是典型：看着像存储问题，其实是网络或权限）。
+                    val reason = e.message?.take(120)?.takeIf { it.isNotBlank() } ?: "未知原因"
+                    Toast.makeText(context, "保存没成功：$reason", Toast.LENGTH_LONG).show()
+                }
             }
         }
+        if (submitted.isFailure) savingKeys.remove(key)
     }
 
     Box(
@@ -1247,8 +1288,8 @@ fun GalleryPostScreen(
                             post = target,
                             preferHd = preferHd,
                             isFavorite = favorites.any { it.uid == target.uid },
-                            saving = saving,
-                            sharing = sharing,
+                            saving = savingKeys[target.viewerKey] == true,
+                            sharing = sharingKeys[target.viewerKey] == true,
                             autoPlaySec = autoPlaySecNow,
                             onToggleAutoPlay = {
                                 view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
@@ -1265,7 +1306,15 @@ fun GalleryPostScreen(
                                 autoPlaySecNow = sec
                                 autoPlayLastSec = sec
                             },
-                            onToggleFavorite = {
+                            onFavoriteAndDownload = {
+                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                // 用存档的同步读数判"这一次是加收藏还是取消"：
+                                // 未收藏 → 立刻入下载队列并收藏（收藏并下载）；已收藏 → 只取消，不下载。
+                                val wasFavorite = favoritesStore.favorites.value.any { it.uid == target.uid }
+                                scope.launch { favoritesStore.toggle(target) }
+                                if (!wasFavorite) download(target)
+                            },
+                            onFavoriteOnly = {
                                 view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                                 scope.launch { favoritesStore.toggle(target) }
                             },
@@ -1284,6 +1333,17 @@ fun GalleryPostScreen(
                                 view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                                 infoOpen = true
                             },
+                            // 复制的是**本站帖子地址**（`pageUrl`，即 yande.re/post/show/N），
+                            // 不是 `source`（画师出处，多半是 pixiv 那条）—— 后者是面板
+                            // 「来源链接」的第一行，用户要的是那一块的第二行。
+                            showCopyLink = target.pageUrl.isNotBlank(),
+                            onCopyLink = {
+                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                // toast 与剪贴板走面板那一份（同一个串、同一句"已复制链接"），
+                                // 不在这里另写一份：两处各写一句就会在改文案时只改一处。
+                                copyToClipboard(context, "链接", target.pageUrl)
+                            },
+                            // 长按那一格：系统分享面板（原档 + 单页地址），与墙上的长按同一份实现。
                             onShare = { share(target) },
                         )
                     }
@@ -1400,7 +1460,8 @@ fun GalleryPostScreen(
                 imageLoader = imageLoader,
                 // 底部那条「下载原图」与底栏那枚是**同一个动作**：进度与 toast 都归这一层持有，
                 // 面板只负责显示（两处各存一个布尔，就会出现"底部条在转圈、底栏那颗还能点"）。
-                saving = saving,
+                // 读的仍是逐页那一份，所以面板开着翻页不会把两张的进度串成一张。
+                saving = savingKeys[current.viewerKey] == true,
                 onDownload = { download(current) },
                 // 判据在 `watercolorEntryVisible`：Beta 关着、或这一张是视频 ⇒ 交回 null，那一格**整格不摆**。
                 // 点它先把面板收掉：浮层画完关掉，回到的是那张图，不是压在图上的面板。

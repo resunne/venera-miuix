@@ -22,13 +22,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.HighQuality
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
-import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.CircularWavyProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
@@ -51,13 +51,16 @@ import kotlin.math.roundToInt
 import top.yukonga.miuix.kmp.basic.Text
 
 /**
- * 把 HD / 下载 / 信息 / 分享 全收进一个悬浮栏）。
+ * 把 HD / 下载 / 复制链接（长按 = 分享）/ 信息 全收进一个悬浮栏）。
  * 之前"pill + 右边独立 FAB"那两截的排法作废 —— 现在只有一截，图才是页面上唯一的主角。
  *
  * **摆出来的每一个钮都必须有真事可做**（用户红线：零容忍假按钮）：
- * - `♥` —— 收藏 / 取消收藏（[com.venera.compose.gallery.data.GalleryFavoritesStore]）。
+ * - `♥` —— **点 = 收藏并下载**（未收藏时先收藏再入下载队列；已收藏时只取消收藏、不下载），
+ *   **长按 = 只切换收藏**（不下载）。收藏读写 [com.venera.compose.gallery.data.GalleryFavoritesStore]，
  *   实心 + [VeneraTokens] 的 `actionFavorite` 色 = 已收藏。**不是**"点了弹个提示"：
  *   它与「收藏 → 图片收藏 → 画廊收藏」那一档读的是同一份存档，当场就能对上。
+ *   因为要吃长按，这里和「复制链接」「连播」一样用 Box + combinedClickable
+ *   （`VeneraIconButton` 不吃 `onLongClick`），触控尺寸仍是 `VeneraIconButtonTouchSize`。
  * - `HD` —— 在 large 档与 `file_url` 原图档之间换档（逐张记忆，见调用点）。
  *   **视频条目不摆这一钮**：实测站方对视频没有更小的转码档，
  *   `large_file_url` 就是原片，"切高清"对它是假开关。
@@ -76,13 +79,27 @@ import top.yukonga.miuix.kmp.basic.Text
  *   外加一条单页地址。原档要先落一次盘，所以它与「下载」同一形态：
  *   进行中把图标换成波浪环并吃掉点击 —— 视频 16~26 MB 那几秒里，
  *   一个没有任何反馈的钮就是"点了没反应"。
+ *   **它现在长按在同一格里**（下面那颗「复制链接」的长按）：这一格是"把这张图交出去"，
+ *   点 = 复制本站地址（用户要的高频那一下），长按 = 拉起系统分享面板。
+ *   为什么不是两格：360dp 上这条 dock 量过只有 6 个 48dp 槽的余量（算术见上），
+ *   加第 7 格就是 348dp ⇒ 超出 20dp，最后一枚被圆角裁掉。分享与复制是同一类语义，
+ *   合到一格才腾得出来；长按这一套本仓已经用过（连播那颗：点开/关、长按调速度）。
+ * - `复制链接` —— 把 `post.pageUrl`（**本站帖子地址**，`site.pageUrlPrefix + id`，
+ *   即 `https://yande.re/post/show/N`）原样放进剪贴板。
+ *   ⚠️ **不是 `post.source`**：那是画师自己的出处（多半是 pixiv / twitter 那一条），
+ *   面板「来源链接」的**第一行**摆的就是它。用户要的是"这张图在 yande.re 上的地址"，
+ *   也就是那一块的**第二行**（`本站地址`）—— 两者别混（`GalleryPostParsingTest` 也钉着这条）。
+ *   复制一条地址是"边看图边要走"的动作，为它开一层半模态再找那一行是三道手，所以搬到了底栏。
+ *   **`pageUrl` 为空时整格不摆**：点了没东西可复制的钮就是假钮。
+ *   代价写明：那种条目上**分享也跟着没有**（它俩共用这一格）。
+ *   形状照抄连播那颗的 Box + combinedClickable —— `VeneraIconButton` 不吃 `onLongClick`。
  * - `▶ / ⏸` —— 自动连播的开关（**点**），与这一屏的速度（**长按**展开一条滑条）。
  *   开启时染主色（与 HD 同一约定）。这一颗改的是**本次浏览**的速度，
  *   退出大图页就回到「设置 → 画廊 → 大图页 → 自动连播间隔」那一条的默认值 ——
  *   判据在 `GalleryAutoPlay`：到底停、信息面板开着不走、放大态不走、**视频页不走**
  *   （所以停在视频上时这颗不会自己起播，这是刻意的，不是漏了）。
  *
- * 心形**排在最前**：它是这一条里唯一的"状态"钮（其余四个都是"做一件事"），
+ * 心形**排在最前**：它是这一条里唯一的"状态"钮（其余五枚都是"做一件事"），
  * 单独一格也和内容动作区分开。
  */
 @Composable
@@ -95,12 +112,20 @@ fun GalleryViewerToolbar(
     autoPlaySec: Int,
     onToggleAutoPlay: () -> Unit,
     onAutoPlaySecChange: (Int) -> Unit,
-    onToggleFavorite: () -> Unit,
+    /** 点「♥」：未收藏时收藏并下载；已收藏时取消收藏（不下载）。 */
+    onFavoriteAndDownload: () -> Unit,
+    /** 长按「♥」：只切换收藏，不下载。 */
+    onFavoriteOnly: () -> Unit,
     onToggleHd: () -> Unit,
     onDownload: () -> Unit,
     /** 摆不摆「信息」那一枚。**必填**而不是默认 true：调用点要说清这一屏的信息有没有第二条路（见文件头注）。 */
     showInfo: Boolean,
     onInfo: () -> Unit,
+    /** 摆不摆「复制链接」那一枚。**必填**：`pageUrl` 为空时它必须整格不摆（见文件头注）。 */
+    showCopyLink: Boolean,
+    /** 点「复制链接」：把 `post.pageUrl`（本站帖子地址）原样放进剪贴板（toast 与剪贴板归调用点）。 */
+    onCopyLink: () -> Unit,
+    /** 长按「复制链接」：系统分享面板（原档 + 单页地址）。 */
     onShare: () -> Unit,
 ) {
     val tokens = VeneraTokens
@@ -151,12 +176,24 @@ fun GalleryViewerToolbar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(tokens.spacing.space1),
         ) {
-            VeneraIconButton(onClick = onToggleFavorite) {
+            // ── ♥：点 = 收藏并下载，长按 = 只切换收藏 ──
+            // 这颗原本是 `VeneraIconButton`；要吃长按就换成同尺寸的 Box + combinedClickable，
+            // 与「复制链接」「连播」同一形状（`VeneraIconButton` 不吃 `onLongClick`）。
+            Box(
+                modifier = Modifier
+                    .size(VeneraIconButtonTouchSize)
+                    .clip(CircleShape)
+                    .combinedClickable(
+                        onClick = onFavoriteAndDownload,
+                        onLongClick = onFavoriteOnly,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
                 Icon(
                     imageVector = if (isFavorite) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-                    contentDescription = if (isFavorite) "取消收藏" else "收藏这张图",
+                    contentDescription = if (isFavorite) "取消收藏" else "收藏并下载这张图（长按仅收藏）",
                     // 与 HD 钮同一条口径：图标本身没有开关形态，不染色就分不清现在是开还是关。
-                    // 未收藏时走 textPrimary（与其余四个钮一致），不摆一个灰掉的"禁用"外观 ——
+                    // 未收藏时走 textPrimary（与其余五枚一致），不摆一个灰掉的"禁用"外观 ——
                     // 它是可点的，灰掉会读成"这里现在不能点"。
                     tint = if (isFavorite) tokens.color.actionFavorite else tokens.color.textPrimary,
                 )
@@ -198,22 +235,37 @@ fun GalleryViewerToolbar(
                     )
                 }
             }
-            VeneraIconButton(onClick = onShare, enabled = !sharing) {
-                if (sharing) {
-                    // 与「下载」同一形态：原档要先下再落盘，那几秒必须有个在做事的读数。
-                    Box(contentAlignment = Alignment.Center) {
+            // ── 复制链接：点 = 复制 `post.pageUrl`（本站帖子地址），长按 = 系统分享 ──
+            // 这一格原本是「分享」独占的一枚；两件事同属"把这张图交出去"，合到一格槽数才仍是 6
+            // （第 7 格在 360dp 上会溢出，算术见文件头注）。形状照抄下面连播那颗 ——
+            // `VeneraIconButton` 不吃 `onLongClick`，同尺寸的 Box + combinedClickable 是仓里已有的做法。
+            if (showCopyLink) {
+                Box(
+                    modifier = Modifier
+                        .size(VeneraIconButtonTouchSize)
+                        .clip(CircleShape)
+                        .combinedClickable(
+                            // 分享进行中吃掉点击：原档要先落一次盘，那几秒里再点一次只会重入。
+                            enabled = !sharing,
+                            onClick = onCopyLink,
+                            onLongClick = onShare,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (sharing) {
+                        // 与「下载」同一形态：原档要先下再落盘，那几秒必须有个在做事的读数。
                         CircularWavyProgressIndicator(
                             modifier = Modifier.size(tokens.spacing.loaderInline),
                             color = tokens.color.primary,
                             trackColor = tokens.color.surfaceVariant,
                         )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Outlined.ContentCopy,
+                            contentDescription = "复制本站链接（长按分享原图）",
+                            tint = tokens.color.textPrimary,
+                        )
                     }
-                } else {
-                    Icon(
-                        imageVector = Icons.Outlined.Share,
-                        contentDescription = "分享这张图",
-                        tint = tokens.color.textPrimary,
-                    )
                 }
             }
             // ── 自动连播：点 = 开/关，长按 = 展开上面那条速度 ──

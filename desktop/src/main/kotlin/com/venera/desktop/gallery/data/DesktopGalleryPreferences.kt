@@ -177,6 +177,14 @@ class DesktopGalleryPreferences(paths: PathProvider) : GalleryPreferences {
      */
     override val galleryWatercolorBeta: StateFlow<Boolean> = ALWAYS_FALSE
 
+    /**
+     * 「下载完成 Toast」那一枚：桌面不编 `GalleryPostScreen.kt`（它在桌面排除清单里），
+     * 也没有 Android 系统 Toast 这一档，所以给常量而不是留一条能写却没人读的键 ——
+     * 与上面那两条 hide 档同一形。哪天桌面接了这一条，再换回读盘并按
+     * `DesktopGalleryPreferencesTest` 补键名与默认档回核。
+     */
+    override val galleryDownloadToast: StateFlow<Boolean> = ALWAYS_FALSE
+
     override val pixivPreviewQuality: StateFlow<PixivImageQuality> =
         MutableStateFlow(PixivImageQuality.MEDIUM).asStateFlow()
 

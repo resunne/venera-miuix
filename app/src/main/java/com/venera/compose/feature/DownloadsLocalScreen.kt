@@ -44,6 +44,7 @@ import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.CloudDownload
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Image
@@ -740,6 +741,12 @@ fun DownloadsLocalScreen(
                     galleryManager.retry(task.id)
                     closeSheet()
                 },
+                onCancel = {
+                    // 取消 = 掐连接 + 撤记录，两件事都由 manager 一次做完（见 `cancel` 的注释）。
+                    galleryManager.cancel(task.id)
+                    closeSheet()
+                    Toast.makeText(context, "已取消这一笔", Toast.LENGTH_SHORT).show()
+                },
                 onDelete = {
                     galleryManager.delete(task.id)
                     closeSheet()
@@ -1408,6 +1415,7 @@ private fun GalleryTaskActionsSheet(
     onOpen: () -> Unit,
     onOpenSource: () -> Unit,
     onRetry: () -> Unit,
+    onCancel: () -> Unit,
     onDelete: () -> Unit,
     onDeleteWithImage: () -> Unit,
 ) {
@@ -1472,6 +1480,14 @@ private fun GalleryTaskActionsSheet(
         SheetActionRow(icon = Icons.AutoMirrored.Outlined.OpenInNew, label = "源站详情", onClick = onOpenSource)
         if (task.status == GalleryDownloadStatus.FAILED) {
             SheetActionRow(icon = Icons.Outlined.Refresh, label = "重新下载", onClick = onRetry)
+        }
+        // 取消：**只对在途的那一笔**摆。它是唯一能把已经发出去的那条连接掐掉的入口 ——
+        // 从前这一档只有"删记录"，而删记录不会停下载：socket 还在读到 10 分钟超时，
+        // 下载名额也一直挂在它手上，后面排队的任务跟着一起转圈。
+        // 取消与删除的区别写在下一行里：取消 = 这一笔不要了（记录一起撤），
+        // 删除 = 记录没了但下载还在后台跑 —— 两件事不该长得一样。
+        if (task.status == GalleryDownloadStatus.RUNNING) {
+            SheetActionRow(icon = Icons.Outlined.Close, label = "取消这一笔", onClick = onCancel)
         }
         if (task.status == GalleryDownloadStatus.COMPLETED && task.localPath != null) {
             // 相册里的图片本体 + 记录一起删，与下面"只删记录"分开说清

@@ -21,7 +21,7 @@ import kotlinx.coroutines.withContext
  *
  * 三条口径原样沿用既有裁决：
  *
- * - **取原档**（`GallerySaver.fetchBytes`），与「保存」那条路同源同档 ——
+ * - **取原档**（`GallerySaver.fetchToCache`），与「保存」那条路同源同档 ——
  *   分享出去的和保存下来的必须是同一份。
  * - **原样落字节，不解码不重编码**：不用阅读器那条 `bitmap.compress(JPEG, 95)`，
  * - **MIME 按站方扩展名**（`GallerySaver.mimeOf`），未知扩展名退 `application/octet-stream`
@@ -30,10 +30,13 @@ import kotlinx.coroutines.withContext
  * 视频条目**照原片分享**（mp4/webm），不换成"分享链接" —— 那枚动作在两种条目上
  * 长得一样、行为却不同，用户会以为按钮坏了。视频原片实测 16~26 MB，分享前要真下载一次
  * （不命中 Coil 缓存），所以**所有失败都必须出声**：静默失败读起来就是"按了没反应"。
+ *
+ * 取档是**直接写进缓存文件**的（[GallerySaver.fetchToCache]），不再"先攒成 ByteArray 再写一次"：
+ * 那版 26 MB 的视频要过两遍内存，批量分享 5 条就是 130 MB。
  */
 internal suspend fun shareGalleryPost(context: Context, target: GalleryPost) {
-    GallerySaver.fetchBytes(context, target)
-        .onSuccess { bytes ->
+    GallerySaver.fetchToCache(context, target)
+        .onSuccess { file ->
             // 类型**写死成 Uri**，并且用 getOrElse 而不是 onFailure：
             // `runCatching{…}.onFailure{…}` 交出的是 `Result<Uri>` 而**不是** `Uri`，
             // 于是下面那句 `putExtra(EXTRA_STREAM, uri)` 静默挑中了
@@ -42,7 +45,7 @@ internal suspend fun shareGalleryPost(context: Context, target: GalleryPost) {
             // 显式类型 + getOrElse 让这一类错落在编译期，而不是落在用户手上。
             // 同一族陷阱见 [cacheShareUri]：那颗的返回类型也**写死成 Uri?**，
             // 批量那一路（[shareGalleryPosts]）就是从这儿分出去的。
-            val uri: Uri = cacheShareUri(context, target, bytes) ?: run {
+            val uri: Uri = cacheShareUri(context, file) ?: run {
                 Toast.makeText(context, "分享没准备好 🥲 换一张，或先保存再分享", Toast.LENGTH_LONG).show()
                 return@onSuccess
             }
@@ -92,8 +95,8 @@ internal suspend fun shareGalleryPosts(context: Context, targets: List<GalleryPo
     val links = StringBuilder()
     var notCarried = 0
     for (target in targets) {
-        val bytes = GallerySaver.fetchBytes(context, target).getOrNull()
-        val uri = bytes?.let { cacheShareUri(context, target, it) }
+        val file = GallerySaver.fetchToCache(context, target).getOrNull()
+        val uri = file?.let { cacheShareUri(context, it) }
         if (uri == null) {
             notCarried++
             continue
@@ -130,24 +133,21 @@ internal suspend fun shareGalleryPosts(context: Context, targets: List<GalleryPo
 }
 
 /**
- * 把一份**已经取到手**的原档落进缓存目录，换成外部应用读得到的 Uri。
+ * 把**已经落进缓存**的原档换成外部应用读得到的 Uri。
+ *
+ * 文件由 [GallerySaver.fetchToCache] 直接下载到 [CacheDirs.SHARED_IMAGES]（`FileProvider`
+ * 那张表里配过的根），这里只做一次换算，不再复制字节 —— 从前那份"先拿 ByteArray 再写文件"
+ * 的写法让 26 MB 的原片在内存里走两遍，批量分享时是直接的 OOM 风险。
  *
  * 失败给 null 且**不出声** —— 说哪一句由调用方按自己那一档定（单张说"换一张"，
  * 批量说"第几张没带上"）。这里出声会变成两份真相。
- *
- * 落盘要在 IO 上：视频原片实测 16~26 MB，跟在 Main.immediate 的续点上写就是拿主线程写几十兆，
- * 能卡出 ANR。
  */
-private suspend fun cacheShareUri(context: Context, target: GalleryPost, bytes: ByteArray): Uri? =
+private suspend fun cacheShareUri(context: Context, file: File): Uri? =
     runCatching {
         withContext(Dispatchers.IO) {
-            val dir = CacheDirs.inCache(context.cacheDir, CacheDirs.SHARED_IMAGES)
-            val name = "${target.site.routeKey}-${target.id}.${target.fileExt.ifBlank { "bin" }}"
-            val file = File(dir, name)
-            file.outputStream().use { it.write(bytes) }
             FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
         }
     }.getOrElse { e ->
-        android.util.Log.w("VeneraDebug", "gallery share cache write failed", e)
+        android.util.Log.w("VeneraDebug", "gallery share uri failed", e)
         null
     }

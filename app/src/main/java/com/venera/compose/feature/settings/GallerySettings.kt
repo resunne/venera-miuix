@@ -106,6 +106,7 @@ internal fun GallerySettings(prefs: VeneraPreferences, onBack: () -> Unit) {
     val hideTopBar by prefs.galleryHideTopBar.collectAsState()
     val hideBottomBar by prefs.galleryHideBottomBar.collectAsState()
     val watercolorBeta by prefs.galleryWatercolorBeta.collectAsState()
+    val downloadToast by prefs.galleryDownloadToast.collectAsState()
     val pixivWorkSeam by prefs.pixivWorkSeam.collectAsState()
     val pixivWorkDetailsInFlow by prefs.pixivWorkDetailsInFlow.collectAsState()
 
@@ -260,6 +261,10 @@ internal fun GallerySettings(prefs: VeneraPreferences, onBack: () -> Unit) {
                 title = "保存格式",
                 summary = saveFormat,
                 onClick = { formatDialogVisible = true },
+            )
+            SettingsToggle(
+                "下载完成提示", downloadToast, { prefs.setGalleryDownloadToast(it) },
+                summary = "保存成功后弹一条系统 Toast；关掉后静默保存，失败仍会提示（默认关）。",
             )
             // 全项目唯一入口在底栏第五格。
         }

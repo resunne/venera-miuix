@@ -7,6 +7,9 @@ pluginManagement {
                 includeGroupByRegex("androidx.*")
             }
         }
+        // Maven Central 会按出口 IP 做拒绝（403 open-proxy），本机走代理出口时必挂，
+        // 所以插件解析也先过一遍阿里云镜像，404 才回落官方源。
+        maven { url = uri("https://maven.aliyun.com/repository/public") }
         mavenCentral()
         gradlePluginPortal()
     }
@@ -18,6 +21,9 @@ dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
         google()
+        // 阿里云 central 镜像必须排在 mavenCentral() 前面：镜像命中就直接走它，
+        // 只有镜像 404 时才回落到官方源。403 是硬失败，排在后面等于没有兜底。
+        maven { url = uri("https://maven.aliyun.com/repository/public") }
         mavenCentral()
         maven { url = uri("https://maven.pkg.jetbrains.space/public/p/compose/dev") }
     }
