@@ -6,6 +6,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.SystemClock
 import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.view.WindowManager
@@ -24,6 +25,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -46,6 +48,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -149,6 +152,7 @@ import kotlin.math.roundToInt
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
@@ -261,16 +265,6 @@ fun GalleryPostScreen(
         axis?.startIndex?.coerceIn(0, (wall.size - 1).coerceAtLeast(0))
             ?: wall.indexOfFirst { it.site == site && it.id == postId }.coerceAtLeast(0)
     }
-    /**
-     * **整屏档**：图吃整扇窗口，不再被"顶部让开状态栏 / 左右各一枚 `screenHorizontal` / 底部让开
-     *
-     * 判据是"这一屏翻的是不是同一作的几页"（页轴），**不是入口姓什么**：只有作品页那条路会写
-     * [GalleryPageAxis]，而那条路上点开的正是详情页里**已经整屏宽**的那一页 —— 三面留白把它夹回
-     * 一张悬浮卡，屏上就成了"点开反而小一圈、上下还挂着玻璃带"。
-     *
-     * 顺带这一档把放大的天花板顶到整屏 —— [galleryCoverZoomFactor] 吃的就是这一框的视口，
-     */
-    val fullBleed = axis != null
     // 页状态只此一份：单张模式 = "只有一页的 pager"，翻页模式 = 整面墙。
     // 一套渲染、一套手势，不必为两种入口各写一份（差别只在页数、以及要不要发那笔补取）。
     var pages by remember(site, postId) { mutableStateOf(wall) }
@@ -316,6 +310,19 @@ fun GalleryPostScreen(
 
     var showChrome by rememberSaveable(site.name, postId) { mutableStateOf(true) }
     var infoOpen by rememberSaveable(site.name, postId) { mutableStateOf(false) }
+    // 大图操作反馈只保留一个实例：连续上滑替换同一条消息并重置计时，不叠加多个浮层。
+    var viewerFeedback by remember { mutableStateOf<GalleryViewerFeedback?>(null) }
+    var viewerFeedbackSequence by remember { mutableStateOf(0L) }
+    var lastSwipeAt by remember { mutableStateOf(0L) }
+    fun showViewerFeedback(message: String, color: Color) {
+        viewerFeedbackSequence += 1L
+        viewerFeedback = GalleryViewerFeedback(viewerFeedbackSequence, message, color)
+    }
+    LaunchedEffect(viewerFeedback?.sequence) {
+        val sequence = viewerFeedback?.sequence ?: return@LaunchedEffect
+        delay(GALLERY_VIEWER_FEEDBACK_MS)
+        if (viewerFeedback?.sequence == sequence) viewerFeedback = null
+    }
     /**
      * 下载 / 分享在途的闸：**按逐页身份记**（[GalleryPost.viewerKey]），不是整屏一枚布尔。
      *
@@ -1086,12 +1093,13 @@ fun GalleryPostScreen(
      *   一旦为空就整段跳过，旗永远留在 true 上，那颗钮从此一直转圈、再也点不动。
      * - 入队同步抛出时也把旗收回（正常路径由回调收）。
      */
-    fun download(target: GalleryPost, force: Boolean = false) {
+    fun download(target: GalleryPost, force: Boolean = false, showQueuedFeedback: Boolean = true) {
         val key = target.viewerKey
         if (savingKeys[key] == true) return
         view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
         val queue = GalleryPorts.of(context).downloads
         if (queue == null) {
+            showViewerFeedback("没有下载通道", StatusColors.Failing)
             // 失败提示默认关；开不开读的是当下这一枚开关（与成功提示分开两枚）。
             if (prefs.galleryDownloadFailToast.value) {
                 Toast.makeText(context, "这个构建没有下载通道", Toast.LENGTH_SHORT).show()
@@ -1100,6 +1108,7 @@ fun GalleryPostScreen(
         }
         val artist = artistNames.firstOrNull()
         savingKeys[key] = true
+        if (showQueuedFeedback) showViewerFeedback("开始下载", StatusColors.Degraded)
         val submitted = runCatching {
             queue.enqueue(
                 post = target,
@@ -1108,6 +1117,7 @@ fun GalleryPostScreen(
             ) { outcome ->
                 savingKeys.remove(key)
                 outcome.onSuccess {
+                    showViewerFeedback("下载完成", StatusColors.Healthy)
                     // 默认关：成功提示会盖住底栏和画面，还连续排队；要它的人去「设置 → 画廊 → 下载」打开。
                     // 读 StateFlow 当前值而不是组合期快照：入队后现改开关也能立刻生效。
                     if (prefs.galleryDownloadToast.value) {
@@ -1119,6 +1129,7 @@ fun GalleryPostScreen(
                     }
                 }.onFailure { e ->
                     android.util.Log.w("VeneraDebug", "save gallery post failed", e)
+                    showViewerFeedback("下载失败", StatusColors.Failing)
                     // 失败提示默认关：要它的人去「设置 → 画廊 → 下载 → 下载失败提示」打开。
                     // 读 StateFlow 当前值而不是组合期快照：入队后现改开关也能立刻生效。
                     if (prefs.galleryDownloadFailToast.value) {
@@ -1131,7 +1142,10 @@ fun GalleryPostScreen(
                 }
             }
         }
-        if (submitted.isFailure) savingKeys.remove(key)
+        if (submitted.isFailure) {
+            savingKeys.remove(key)
+            showViewerFeedback("下载失败", StatusColors.Failing)
+        }
     }
 
     /**
@@ -1140,11 +1154,21 @@ fun GalleryPostScreen(
      * 判据按存档的**同步**读数走 —— 未收藏就加收藏并入下载队列；已经收藏则只取消、不重复下载。
      * 两处各写一遍的话，手势和按钮迟早会在"第二次点/划到底该不该下载"上分叉。
      */
-    fun favoriteAndDownload(target: GalleryPost) {
+    fun favoriteAndDownload(target: GalleryPost, fromSwipe: Boolean = false) {
+        if (fromSwipe) {
+            val now = SystemClock.elapsedRealtime()
+            if (now - lastSwipeAt < GALLERY_VIEWER_SWIPE_DEBOUNCE_MS) return
+            lastSwipeAt = now
+        }
         view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
         val wasFavorite = favoritesStore.favorites.value.any { it.uid == target.uid }
         scope.launch { favoritesStore.toggle(target) }
-        if (!wasFavorite) download(target)
+        if (wasFavorite) {
+            showViewerFeedback("已取消收藏", StatusColors.Unknown)
+        } else {
+            showViewerFeedback("已收藏 · 开始下载", StatusColors.Favorite)
+            download(target, showQueuedFeedback = false)
+        }
     }
 
     Box(
@@ -1229,7 +1253,7 @@ fun GalleryPostScreen(
             when {
                 current != null -> {
                     val target = current
-                    Column(
+                    Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .offset { IntOffset(0, offsetY.value.roundToInt()) }
@@ -1247,9 +1271,7 @@ fun GalleryPostScreen(
                                 },
                             ),
                     ) {
-                        // 没有顶栏了，所以只让开状态栏那一档 + 一点呼吸（图要像浮在玻璃上）。
-                        // 整屏档不留这一格（判据与理由见 [fullBleed]，下面左右与底部那两格同一档）。
-                        if (!fullBleed) Spacer(modifier = Modifier.height(statusBarTop + tokens.spacing.space5))
+                        // 图片填满整个窗口，允许延伸到状态栏区域；操作栏作为浮层叠在图片上。
                         // ── 左右翻页 ──
                         // 横向翻与纵向下滑分属两个方向，各自被各自的 Orientation 锁住，不会互相抢；
                         // 放大之后 telephoto 会吃掉单指拖拽，那时翻页自然让位（正在看图的人不该被翻走）。
@@ -1263,7 +1285,7 @@ fun GalleryPostScreen(
                             state = pagerState,
                             beyondViewportPageCount = GalleryPreload.beyondPages(preloadMode),
                             key = { index -> pages.getOrNull(index)?.viewerKey ?: index },
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.fillMaxSize(),
                         ) { page ->
                             val pagePost = pages[page]
                             GalleryViewerPage(
@@ -1302,7 +1324,7 @@ fun GalleryPostScreen(
                                 },
                                 // 画面上滑 = 左下那枚「收藏并下载」。弹层开着 / 正在离场时不吃这一划。
                                 onSwipeUp = {
-                                    if (!infoOpen && !dismissing) favoriteAndDownload(target)
+                                    if (!infoOpen && !dismissing) favoriteAndDownload(target, fromSwipe = true)
                                 },
                                 onHdError = { reason ->
                                     // HD 档取不到要说出来，并且**把钮拨回去**：
@@ -1327,19 +1349,23 @@ fun GalleryPostScreen(
                             )
                         }
 
-                        // ── 底部操作区：全部在布局流里，不压在图上 ──
-                        // 图片占满剩下的高度（weight 1f）。点图隐藏的只有右边那条 dock；
-                        // 左下常驻组合与页码始终在。**dock、常驻组合、页码同一行**，不再上下两行。
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .navigationBarsPadding()
-                                .padding(
-                                    start = tokens.spacing.space2,
-                                    end = tokens.spacing.space2,
-                                    bottom = tokens.spacing.space2,
-                                ),
+                        // ── 底部操作区：悬浮在图片上，不占用图片显示空间 ──
+                        AnimatedVisibility(
+                            visible = showChrome && !zoomedIn,
+                            enter = slideInVertically { it } + fadeIn(),
+                            exit = slideOutVertically { it } + fadeOut(),
+                            modifier = Modifier.align(Alignment.BottomCenter),
                         ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .navigationBarsPadding()
+                                    .padding(
+                                        start = tokens.spacing.space2,
+                                        end = tokens.spacing.space2,
+                                        bottom = tokens.spacing.space2,
+                                    ),
+                            ) {
                             // 连播速度面板：画在那一行上方，展开时不把整行的宽度顶出去。
                             AnimatedVisibility(
                                 visible = speedOpen && showChrome && !zoomedIn,
@@ -1358,7 +1384,7 @@ fun GalleryPostScreen(
                                     ),
                                 )
                             }
-                            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
                                 // 一行要装下「返回 / ♥ / 翻页两枚 + 页码 + dock 五枚」。
                                 // 用户要求两条栏再压低一档：按钮默认 28dp（pill 高 32dp）。
                                 // 按钮变小之后整行自然变窄；窄屏再往下收，360dp 也能单行装下、不溢出。
@@ -1449,9 +1475,7 @@ fun GalleryPostScreen(
                                             // 不判断本机是否已有文件，直接重新取原档。
                                             onRedownload = { download(target, force = true) },
                                             // 这一作的标题、计数、标签、画师在详情页本来就整屏摆着，大图里再拉一层是重复。
-                                            // 与上面那档 `fullBleed` 同判据但**各写一次** —— 那是"图多大"，这是"摆不摆钮"，
-                                            // 合成一枚旗标就会在下次只想改其中一件时把另一件带走。
-                                            showInfo = axis == null,
+                                             showInfo = axis == null,
                                             onInfo = {
                                                 view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                                                 infoOpen = true
@@ -1474,6 +1498,7 @@ fun GalleryPostScreen(
                                             onSpeedOpenChange = { speedOpen = it },
                                         )
                                     }
+                                }
                                 }
                             }
                         }
@@ -1498,6 +1523,29 @@ fun GalleryPostScreen(
                             // 会被读成"换一页就不是 AI 了"。套一层 Box 只是为了拿到 BoxScope ——
                             // 借的是卡上那颗**同一个**胶囊，不在这里另画一份形状。
                             Box { GalleryAiPill() }
+                        }
+                    }
+
+                    // 上滑反馈是独立的单实例细线，不跟左右操作栏绑定，也不会把 chrome 唤回。
+                    viewerFeedback?.let { feedback ->
+                        AnimatedVisibility(
+                            visible = true,
+                            enter = fadeIn(animationSpec = tween(120)),
+                            exit = fadeOut(animationSpec = tween(180)),
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(
+                                    end = tokens.spacing.space3,
+                                    // chrome 可见时让开底部工具行；chrome 隐藏时贴近屏幕底边。
+                                    bottom = if (showChrome && !zoomedIn) 72.dp else tokens.spacing.space3,
+                                ),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(GALLERY_VIEWER_FEEDBACK_WIDTH)
+                                    .height(tokens.spacing.hairline)
+                                    .background(feedback.color.copy(alpha = GALLERY_VIEWER_FEEDBACK_LINE_ALPHA)),
+                            ) {}
                         }
                     }
                 }
@@ -1730,7 +1778,12 @@ private fun GalleryViewerPageCounter(page: Int, total: Int, isFavorite: Boolean)
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .background(
-                StatusColors.BadgeSurface.copy(alpha = PAGE_COUNTER_BG_ALPHA),
+                StatusColors.BadgeSurface.copy(alpha = GALLERY_GLASS_SURFACE_ALPHA),
+                RoundedCornerShape(tokens.shape.extraLarge),
+            )
+            .border(
+                tokens.spacing.hairline,
+                StatusColors.OnBadgeSurface.copy(alpha = GALLERY_GLASS_BORDER_ALPHA),
                 RoundedCornerShape(tokens.shape.extraLarge),
             )
             .padding(
@@ -1741,14 +1794,17 @@ private fun GalleryViewerPageCounter(page: Int, total: Int, isFavorite: Boolean)
         Text(
             text = (page + 1).toString(),
             fontSize = tokens.type.caption,
-            color = StatusColors.OnBadgeSurface,
+            color = if (isFavorite) tokens.color.actionFavorite else StatusColors.OnBadgeSurface,
             modifier = if (isFavorite) {
                 Modifier
                     .background(
                         tokens.color.actionFavorite.copy(alpha = FAVORITE_PAGE_NUMBER_BG_ALPHA),
                         RoundedCornerShape(tokens.shape.small),
                     )
-                    .padding(horizontal = tokens.spacing.space1)
+                    .padding(
+                        horizontal = tokens.spacing.space1,
+                        vertical = tokens.spacing.space1,
+                    )
             } else {
                 Modifier
             },
@@ -1773,19 +1829,27 @@ private val GalleryViewerEdgeButtonSize = 28.dp
  */
 private val GalleryViewerEdgeIconSize = 16.dp
 
-/** 页码底色透明度，与卡片角标同一档（0.72）。 */
-private const val PAGE_COUNTER_BG_ALPHA = 0.72f
+/** 大图页操作浮层的深色玻璃底透明度，降低图片上的黑块感。 */
+private const val GALLERY_GLASS_SURFACE_ALPHA = 0.46f
 
-/** 已收藏页码数字的内层底色透明度。 */
-private const val FAVORITE_PAGE_NUMBER_BG_ALPHA = 0.72f
+/** 大图页操作浮层的微亮轮廓透明度，用于和复杂图片背景分开。 */
+private const val GALLERY_GLASS_BORDER_ALPHA = 0.16f
+
+/** 页码和操作栏内部按钮的轻微高光底。 */
+private const val GALLERY_BUTTON_SURFACE_ALPHA = 0.06f
+
+/** 已收藏按钮的微弱底色，仅用于保持状态辨识，不形成醒目的色块。 */
+private const val FAVORITE_BUTTON_SURFACE_ALPHA = 0.10f
+
+/** 已收藏页码数字的内层底色透明度：只留一层轻量的莓果粉提示。 */
+private const val FAVORITE_PAGE_NUMBER_BG_ALPHA = 0.14f
 
 /**
  * 左下角**常驻**行里那一簇：返回 / 收藏并下载 / 下一页 / 上一页。
  *
  * ## 为什么与 dock 同一行
- * 之前按 2×2 叠在图上，既高又压住图片左下角；后来拆成"dock 一行、这一簇一行"，
- * 又多吃了一整条底边。现在它与右边那条 dock、页码**同处一行**（见宿主底栏那一块），
- * 图片占 `weight(1f)`，整块只占一行的高度，**永远不盖住图**。
+ * 之前按 2×2 叠在图上，既高又压住图片左下角；现在它与右边那条 dock、页码同处一行，
+ * 整行作为底部浮层叠在图片上，图片仍保持整屏尺寸。
  * 两截 pill 等高：竖向 padding 按 dock 的 `badgeVerticalPadding` 补齐，视觉上是一条线。
  *
  * ## 尺寸
@@ -1815,7 +1879,12 @@ private fun GalleryViewerEdgeControls(
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(tokens.shape.extraLarge))
-            .background(StatusColors.BadgeSurface.copy(alpha = PAGE_COUNTER_BG_ALPHA))
+            .background(StatusColors.BadgeSurface.copy(alpha = GALLERY_GLASS_SURFACE_ALPHA))
+            .border(
+                tokens.spacing.hairline,
+                StatusColors.OnBadgeSurface.copy(alpha = GALLERY_GLASS_BORDER_ALPHA),
+                RoundedCornerShape(tokens.shape.extraLarge),
+            )
             .padding(
                 horizontal = tokens.spacing.space1,
                 // 与右边 dock 完全同式（按钮 + badgeVerticalPadding×2）：
@@ -1833,6 +1902,13 @@ private fun GalleryViewerEdgeControls(
             modifier = Modifier
                 .size(buttonSize)
                 .clip(CircleShape)
+                .background(
+                    if (isFavorite) {
+                        tokens.color.actionFavorite.copy(alpha = FAVORITE_BUTTON_SURFACE_ALPHA)
+                    } else {
+                        StatusColors.OnBadgeSurface.copy(alpha = GALLERY_BUTTON_SURFACE_ALPHA)
+                    },
+                )
                 .combinedClickable(
                     onClick = onFavoriteAndDownload,
                     onLongClick = onFavoriteOnly,
@@ -1842,7 +1918,7 @@ private fun GalleryViewerEdgeControls(
             Icon(
                 imageVector = if (isFavorite) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
                 contentDescription = if (isFavorite) "取消收藏（长按也只切换收藏）" else "收藏并下载这张图（长按仅收藏）",
-                tint = if (isFavorite) tokens.color.actionFavorite else StatusColors.OnBadgeSurface,
+                tint = if (isFavorite) tokens.color.actionFavorite else StatusColors.OnBadgeSurface.copy(alpha = 0.86f),
                 modifier = Modifier.size(iconSize),
             )
             VeneraLongPressHint(Icons.Outlined.BookmarkAdd)
@@ -1883,13 +1959,14 @@ private fun GalleryEdgeIconButton(
         modifier = Modifier
             .size(size)
             .clip(CircleShape)
+            .background(StatusColors.OnBadgeSurface.copy(alpha = GALLERY_BUTTON_SURFACE_ALPHA))
             .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
             imageVector = imageVector,
             contentDescription = contentDescription,
-            tint = if (enabled) StatusColors.OnBadgeSurface
+            tint = if (enabled) StatusColors.OnBadgeSurface.copy(alpha = 0.86f)
             else StatusColors.OnBadgeSurface.copy(alpha = EDGE_DISABLED_ALPHA),
             modifier = Modifier.size(iconSize),
         )
@@ -1919,14 +1996,14 @@ private fun GalleryViewerBackButton(
         modifier = Modifier
             .size(size)
             .clip(CircleShape)
-            .background(StatusColors.BadgeSurface.copy(alpha = PAGE_COUNTER_BG_ALPHA))
+            .background(StatusColors.OnBadgeSurface.copy(alpha = GALLERY_BUTTON_SURFACE_ALPHA))
             .clickable(onClick = onBack, onClickLabel = "退出这张图"),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
             imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
             contentDescription = "返回",
-            tint = StatusColors.OnBadgeSurface,
+            tint = StatusColors.OnBadgeSurface.copy(alpha = 0.86f),
             modifier = Modifier.size(iconSize),
         )
     }
@@ -2119,12 +2196,6 @@ private fun GalleryViewerMedia(
 ) {
     val tokens = VeneraTokens
     val context = LocalContext.current
-    /**
-     * 垫帧（= 去程那一帧）**自己那圈圆角**：与飞行体同一条口径 —— 位图四角画的是卡片面色，
-     * 得按封面那一档裁掉（见 [veneraCoverCornerRadius] 与 [payloadCornerRadiusPx]）。
-     * 垫帧画在这块框里是 `ContentScale.Crop`，倍率就是下面这颗 `padCornerRadius`。
-     */
-    val coverCornerRadius = veneraCoverCornerRadius()
     val density = LocalDensity.current
     val ratio = post.cardRatio.takeIf { it > 0f } ?: tokens.spacing.coverAspectRatio
     // 共享元素的落点回报。挂在布局回调上而不是自己算：那一框的尺寸是下面"按真实比例定框"
@@ -2153,7 +2224,7 @@ private fun GalleryViewerMedia(
 
     BoxWithConstraints(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         // 定框：横图按高铺满、竖图按宽铺满，另一个方向留白。
-        // 这样圆角是贴着图的。
+        // 大图查看不裁圆角，图片边缘直接落在全屏画面上。
         val boxRatio = maxWidth / maxHeight
         val sizedByWidth = ratio >= boxRatio
         val boxWidth = if (sizedByWidth) maxWidth else maxHeight * ratio
@@ -2267,13 +2338,6 @@ private fun GalleryViewerMedia(
                         .align(Alignment.Center)
                         .size(boxWidth, boxHeight)
                         .then(boundsReporter)
-                        // 放大中/放大后那道 clip 还在的话，图被裁在圆角框里，屏上永远看得出
-                        // 框的边界。zoomFraction > 0 = 用户已离开展开态 -> 摘掉裁切，画面
-                        // 自由铺满整屏；回到 1x 那一刻圆角自动回来。
-                        .then(
-                            if (zoomState.zoomFraction != null && zoomState.zoomFraction!! > 0f) Modifier
-                            else Modifier.clip(RoundedCornerShape(tokens.shape.large))
-                        )
                         .then(if (masked) Modifier.blur(tokens.spacing.space10) else Modifier),
                 ) {
                     // 底：开门档（两站都用各自的 preview_url）。
@@ -2353,23 +2417,14 @@ private fun GalleryViewerMedia(
                     // ⚠️ 撤它的条件**只有中档落位**，不能再带"快照档也落位"：快照档比它还糊，
                     // 交棒到它等于先把图换糊一次（同上面 `onReadyChange` 那处头注）。
                     //
-                    // ⚠️ 必须先按**封面自己那圈圆角**裁（倍率就是 Crop 的倍率）：这一帧的四角画的
-                    val padCornerRadius = with(density) {
-                        // 倍率按 `Crop` 的定义取两个方向的**大者**（比例一致时两个方向相等）。
-                        val scale = maxOf(
-                            boxWidth.toPx() / cardFrame.width.coerceAtLeast(1),
-                            boxHeight.toPx() / cardFrame.height.coerceAtLeast(1),
-                        )
-                        (coverCornerRadius.toPx() * scale).toDp()
-                    }
                     Image(
                         bitmap = cardFrame,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
                             .fillMaxSize()
-                            .clip(RoundedCornerShape(padCornerRadius))
-                            // 位图就是封面那一块（只有图）—— 浮层 caption 那一档第三十二轮已退役
+                            // 位图就是封面那一块（只有图）—— 浮层 caption 那一档第三十二轮已退役；
+                            // 大图页不再沿用卡片圆角，交棒前后四角保持一致。
                             // （用户「改成图片能在外面预览全部显示那种不要浮层」），整张铺进来
                             // 与画面框同构，不再需要把底部那一绺裁掉。
                             .then(if (masked) Modifier.blur(tokens.spacing.space10) else Modifier),
@@ -2471,6 +2526,17 @@ private const val BACKDROP_SCRIM_ALPHA = 0.45f
  * 幕后整段（约 140ms）都在退，读起来才是"图飞过去、后面的屏一起退开"。
  */
 private const val BACKDROP_ENTRY_FRACTION = 0.8f
+
+private data class GalleryViewerFeedback(
+    val sequence: Long,
+    val message: String,
+    val color: Color,
+)
+
+private const val GALLERY_VIEWER_FEEDBACK_MS = 1500L
+private const val GALLERY_VIEWER_SWIPE_DEBOUNCE_MS = 900L
+private val GALLERY_VIEWER_FEEDBACK_WIDTH = 32.dp
+private const val GALLERY_VIEWER_FEEDBACK_LINE_ALPHA = 0.56f
 
 /**
  * 缓存 key 口径（原三级与二级共用，现在满屏那两层图共用）。

@@ -34,7 +34,7 @@ import com.venera.compose.ui.tokens.VeneraTokens
  * }
  * ```
  *
- * 颜色走 `textSecondary`：它是**辅助信息**，不与主图标（textPrimary）或
+ * 颜色走 `textTertiary`：它是**辅助信息**，不与主图标（textPrimary）或
  * "已开启"染色（primary / actionFavorite）抢视线。无障碍描述交给主图标的
  * `contentDescription`（那里已经写清"点做什么、长按做什么"），这里默认不发声，
  * 免得读屏把同一件事念两遍；只有在主图标没写清第二层手势时才传 [contentDescription]。
@@ -49,7 +49,7 @@ fun BoxScope.VeneraLongPressHint(
     Icon(
         imageVector = imageVector,
         contentDescription = contentDescription,
-        tint = tokens.color.textSecondary,
+        tint = tokens.color.textTertiary.copy(alpha = 0.78f),
         modifier = modifier
             .align(Alignment.TopEnd)
             .padding(top = tokens.spacing.space1, end = tokens.spacing.space1)

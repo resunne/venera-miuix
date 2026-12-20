@@ -32,13 +32,13 @@ class WebDavSyncManager private constructor(private val context: Context) {
             username = prefs.getString("username", "") ?: "",
             password = prefs.getString("password", "") ?: "",
             remotePath = prefs.getString("remote_path", "/Venera/") ?: "/Venera/",
-            autoSync = prefs.getBoolean("auto_sync", false),
-            autoSyncIntervalMinutes = prefs.getLong("auto_sync_interval_minutes", 60L),
+            autoSync = prefs.getBoolean("auto_sync", true),
+            autoSyncIntervalMinutes = prefs.getLong("auto_sync_interval_minutes", 3L),
             sourceAccountMode = prefs.getString("source_account_mode", SourceAccountMode.NONE.name)
                 ?: SourceAccountMode.NONE.name,
-            includePreferences = prefs.getBoolean("include_preferences", false),
-            includeCookies = prefs.getBoolean("include_cookies", false),
-            includeSourceScripts = prefs.getBoolean("include_source_scripts", false),
+            includePreferences = prefs.getBoolean("include_preferences", true),
+            includeCookies = prefs.getBoolean("include_cookies", true),
+            includeSourceScripts = prefs.getBoolean("include_source_scripts", true),
         )
     }
 

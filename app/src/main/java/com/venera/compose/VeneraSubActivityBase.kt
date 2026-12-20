@@ -6,6 +6,9 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.Composable
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.venera.compose.components.VeneraAmbientBackground
 import com.venera.compose.feature.VeneraTheme
 import java.util.function.Consumer
@@ -61,6 +64,9 @@ abstract class VeneraSubActivityBase : ComponentActivity() {
      */
     protected open val deferredBlurBehind: Boolean = false
 
+    /** 大图查看页可隐藏整组系统栏，让图片使用完整屏幕；普通子页保留系统栏。 */
+    protected open val hideSystemBars: Boolean = false
+
     /** 系统侧此刻允不允许跨窗口模糊（省电模式、开发者选项都可能关掉它）。 */
     private var crossWindowBlurEnabled = false
 
@@ -92,7 +98,13 @@ abstract class VeneraSubActivityBase : ComponentActivity() {
         // / `VeneraTheme` 各自负责，不靠这层罩兜底。（Android 35+ 边到边强制后本就没有这层罩，
         // 这行在旧版本上是真正去掉它的手段。）
         enableEdgeToEdge()
+        // 半透明子 Activity 在部分 Android/定制系统上不会可靠继承
+        // `enableEdgeToEdge()` 的 decor 配置，仍会把 Compose 根布局压到状态栏下方。
+        // 这里显式锁定窗口级边到边，确保 GalleryPostActivity 的图片真的铺到状态栏背后。
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         window.statusBarColor = android.graphics.Color.TRANSPARENT
+        window.navigationBarColor = android.graphics.Color.TRANSPARENT
+        applySystemBarVisibility()
         // 这些子页会露出封面 / 图片，防窥必须一起覆盖，否则「屏蔽与过滤」里那个开关静默失效。
         applySecureScreenPreference()
         setContent {
@@ -116,6 +128,20 @@ abstract class VeneraSubActivityBase : ComponentActivity() {
     override fun onStop() {
         windowManager.removeCrossWindowBlurEnabledListener(blurEnabledListener)
         super.onStop()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) applySystemBarVisibility()
+    }
+
+    /** 系统可能在分屏、返回手势或窗口重新获得焦点时把状态栏重新显示出来。 */
+    private fun applySystemBarVisibility() {
+        if (!hideSystemBars) return
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            hide(WindowInsetsCompat.Type.systemBars())
+            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        }
     }
 
     /** 本 Activity 要渲染的那一屏。主题与边到边已由基类负责。 */

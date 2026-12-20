@@ -253,6 +253,6 @@ fun buildVeneraColorTokens(
     badgeTint = if (miuixSurface == Color.Unspecified) m.surface else miuixOnSurface,
 
     // 状态型动作的身份色（为什么只剩两枚、点赞为什么不借 error，见 Color.kt 那处头注）
-    actionFavorite = if (fixedActions) StatusColors.Favorite else m.primary,
+    actionFavorite = StatusColors.Favorite,
     actionLike = if (fixedActions) StatusColors.Like else m.tertiary,
 )

@@ -69,8 +69,22 @@ class VeneraApp : Application(), SingletonImageLoader.Factory {
                         }
                     } else {
                         com.venera.compose.data.db.FollowUpdatesScheduler.disable(this@VeneraApp)
-                    }
                 }
+            }
+        }
+        // 周期同步默认开启；冷启动时根据已保存配置补排，确保进程重启后仍会续跑。
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            val webDavConfig = com.venera.compose.sync.WebDavSyncManager
+                .getInstance(this@VeneraApp)
+                .getConfig()
+            if (webDavConfig.autoSync && webDavConfig.serverUrl.isNotBlank()) {
+                com.venera.compose.sync.WebDavAutoSyncScheduler.enable(
+                    this@VeneraApp,
+                    webDavConfig.autoSyncIntervalMinutes,
+                )
+            } else if (!webDavConfig.autoSync) {
+                com.venera.compose.sync.WebDavAutoSyncScheduler.disable(this@VeneraApp)
+            }
         }
         StartupTrace.mark("App.onCreate exit")
     }

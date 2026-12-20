@@ -276,7 +276,7 @@ fun SharedTransitionScope.AndroidSearchScreen(
 
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     // 基础顶部间距 = 状态栏 + 折叠顶栏（约 104dp），与 SourceSectionScreen 同契约。
-    val baseTopPadding = statusBarTop + VeneraTokens.spacing.topBarFloor
+    val baseTopPadding = statusBarTop + VeneraTokens.spacing.topBarCollapsedHeight
     // 标签译文显示器：只改药丸文本，点击与请求仍走源生原文（见 rememberTagDisplayLabel 注释）。
     // 在屏幕顶层取一次再往下传，避免每张卡片各自订阅字典加载状态。
     val tagLabel = rememberTagDisplayLabel()
@@ -472,8 +472,8 @@ fun SharedTransitionScope.AndroidSearchScreen(
         // 顶栏浮层：大标题折叠 + 毛玻璃。导航图标仅在子页面（下钻）出现，
         // 与列表内搜索框的返回按钮保持同一条可见性契约（主 Tab 不产生重复返回）。
         VeneraTopAppBar(
-            title = if (showSegment) "搜索与发现" else "搜索",
-            largeTitle = if (showSegment) "搜索与发现" else "搜索",
+            title = if (showSegment) "" else "搜索",
+            largeTitle = if (showSegment) "" else "搜索",
             scrollBehavior = topBarBehavior,
             backdrop = topBarBackdrop,
             navigationIcon = {

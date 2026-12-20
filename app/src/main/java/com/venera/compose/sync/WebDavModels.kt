@@ -5,15 +5,15 @@ data class WebDavConfig(
     val username: String = "",
     val password: String = "",
     val remotePath: String = "/Venera/",
-    val autoSync: Boolean = false,
+    val autoSync: Boolean = true,
     /** 自动同步周期（分钟）；周期任务会钳到 WorkManager 下限 15 分钟。 */
-    val autoSyncIntervalMinutes: Long = 60L,
+    val autoSyncIntervalMinutes: Long = 3L,
     /** 自动同步沿用界面上选的账号档，存枚举名而不是序号（加档位不错位）。 */
     val sourceAccountMode: String = SourceAccountMode.NONE.name,
-    /** 整机状态三栏：默认全关，凭据/脚本不该因为配了一次网盘就被顺手打包。 */
-    val includePreferences: Boolean = false,
-    val includeCookies: Boolean = false,
-    val includeSourceScripts: Boolean = false,
+    /** 整机状态三栏默认随备份同步；归档含凭据/脚本，不应分享给他人。 */
+    val includePreferences: Boolean = true,
+    val includeCookies: Boolean = true,
+    val includeSourceScripts: Boolean = true,
 )
 
 data class WebDavFileItem(

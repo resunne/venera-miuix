@@ -362,7 +362,7 @@ fun DownloadsLocalScreen(
 
     Column(Modifier.fillMaxSize()) {
         VeneraTopAppBar(
-            title = "下载与本地",
+            title = "",
             actions = {
                 if (isMultiSelect) {
                     // 批量动作全收在底部那条多选条上（全项目四处收藏同款），顶栏只留一个出口。

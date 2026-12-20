@@ -125,10 +125,9 @@ class GalleryHeroWiringTest {
      *
      * 图二 = 画廊设置页。头图在那边摆在**内容列之外**、天然从屏幕最顶出血；画廊这边它是墙的
      * 第一行，必须靠这四件事凑出同一个观感 —— 缺任何一件都会退回"一条标题栏 + 一张图"两张皮：
-     * ① 墙顶留白归零；② 顶栏大标题让位；③ 标题改由头图画成图上白字；④ 折叠连接不挂。
+     * ① 墙顶留白归零；② 主 Tab 不再显示页面名；③ 折叠连接不挂。
      *
-     * 让位类 —— 顶栏大标题让位、折叠连接不挂、玻璃进度改由墙自己喂 —— 只对画廊首页成立，
-     * 判据 `heroActive`（搜索态的大标题是「搜索」，不是空串，"幽灵折叠行程"那一档根本不发生）。
+     * 折叠连接不挂、玻璃进度改由墙自己喂只对画廊首页成立，判据 `heroActive`。
      * 落点类 —— 墙顶留白、搜索卡落点 —— 问的是图与入口条**实际画在哪**，而主墙在搜索态照旧
      * 无条件组合（`GalleryForYouPage` 没被 `if (svm.active)` 包着，搜索卡只是压在它之上的浮层），
      * 所以仍只问"设没设过头图"。落点类换成 heroActive 是有读数的失败：头图在搜索态凭空下移一截
@@ -146,13 +145,12 @@ class GalleryHeroWiringTest {
             screen.contains("topPadding = wallTopPadding,"),
         )
         assertTrue(
-            "顶栏大标题没在头图在场时让位 ⇒ 一条深色大字横压在图的上段上",
-            // （用户：「搜索页面的居中标题显示搜索才对」+「还是没有左边的大标题」）。
-            screen.contains("largeTitle = if (heroActive) \"\" else if (svm.active) \"搜索\" else \"画廊\""),
+            "主 Tab 顶栏仍显示页面名 ⇒ 白留一整行大标题空间",
+            screen.contains("largeTitle = \"\""),
         )
         assertTrue(
-            "标题没交给头图（图上应当是白字「画廊」/ 搜索态「搜索」）",
-            screen.contains("title = if (svm.active) \"搜索\" else \"画廊\","),
+            "主 Tab 居中标题仍显示页面名",
+            screen.contains("title = \"\""),
         )
         assertTrue(
             "头图在场时没摘掉折叠连接 ⇒ 空大标题的\"幽灵折叠行程\"会先吃掉一段上滑",
@@ -187,9 +185,8 @@ class GalleryHeroWiringTest {
             "缺 heroActive 这枚判据（= 设了头图 且 不在搜索态）",
             screen.contains("val heroActive = heroPresent && !svm.active"),
         )
-        // ② 让位类三处（大标题、玻璃进度、折叠连接的摘除）都必须吃 heroActive。
+        // ② 玻璃进度、折叠连接的摘除都必须吃 heroActive；标题则在首页/搜索态统一隐藏。
         for (anchor in listOf(
-            "largeTitle = if (heroActive) \"\" else if (svm.active) \"搜索\" else \"画廊\"",
             "scrollProgressOverride = if (heroActive) heroScrollProgress else null,",
             "if (heroActive) Modifier",
         )) {

@@ -61,8 +61,8 @@ import java.util.zip.ZipOutputStream
  *
  * 统计页与首页摘要卡上的每个读数都是从 `reading_stats` 现算的，所以这张表进包 = 整页统计复现。
  *
- * 后三栏是**整机状态**，默认全关（见 [BackupExtraOptions]）：它们含凭据与可执行脚本，
- * 而归档是会被下载到别处、被别的东西读到的文件。开启后导入是**合并**语义，
+ * 后三栏是**整机状态**，默认全开（见 [BackupExtraOptions]）：它们含凭据与可执行脚本，
+ * 而归档是会被下载到别处、被别的东西读到的文件，归档不应分享给他人。导入是**合并**语义，
  * 不覆盖归档里没带的那部分本机数据。
  *
  * ## 漫画源那一栏为什么是"可选的"
@@ -86,8 +86,8 @@ import java.util.zip.ZipOutputStream
  * - **画师头像地址档**（`gallery_artist_avatars.json`）：可随时重取的解析结果，不是用户攒下的关系。
  *   代价是新设备第一次打开关注面板要为一位画师重发 2~4 笔 JSON。
  * - **画廊的 Feed 缓存与标签词典**：都可再生。
- * - 源脚本本来也可从仓库重装，所以默认不进包；显式开启 [BackupExtraOptions.includeSourceScripts]
- *   才会把**用户手改过的那份**也搬走。
+ * - 源脚本本来也可从仓库重装；默认随整机状态备份进包，关闭
+ *   [BackupExtraOptions.includeSourceScripts] 后才会省略，避免遗漏**用户手改过的那份**。
  * - **下载任务与下载下来的图片**：体积大且可再生，始终不进包。
  *
  * **收藏这一路必须走 [LocalFavoritesManager]，不能直接写 SQL。**
@@ -144,7 +144,7 @@ class BackupManager private constructor(private val context: Context) {
      *   —— 包里含登录凭据，**只有用户明确勾选才装进去**，不能让一次顺手点"导出"静默
      *   把全部源的账密与 token 写进一份会被随手分享出去的文件。
      * @param targetFile 落点；默认写应用私有 cache。
-     * @param extras 整机状态三栏；默认全关，含凭据/脚本的归档必须显式勾选。
+     * @param extras 整机状态三栏；默认全开，归档含凭据/脚本，不应分享给他人。
      */
     suspend fun exportBackup(
         targetFile: File? = null,

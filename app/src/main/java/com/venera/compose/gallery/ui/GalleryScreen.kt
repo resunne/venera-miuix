@@ -753,8 +753,8 @@ fun GalleryScreen(
             }
     }
 
-    // 与其他主 Tab 完全一致的顶栏避让地板（口径出处见冻结声明第七轮）。
-    val topBarFloor = statusBarTop + VeneraSpacing.topBarFloor
+    // 主 Tab 不再显示页面名，只避让状态栏与保留操作的紧凑顶栏。
+    val topBarFloor = statusBarTop + VeneraSpacing.topBarCollapsedHeight
 
     /**
      * 网格的顶部避让 = 顶栏展开地板。
@@ -2170,7 +2170,7 @@ fun GalleryScreen(
                                 file = galleryHeroFile,
                                 // 头图上的白字是**这一屏唯一的大标题**（顶栏那一格这时是空的），
                                 // 所以它必须跟着换名，否则搜索态屏上会留着「画廊」两个字。
-                                title = if (svm.active) "搜索" else "画廊",
+                                title = "",
                                 // 稿上标题下面还有小字，一整片只有「画廊」两个字会读成"标题没加载完"。
                                 //
                                 // ⚠️ 同日晚些时候用户又改了：**「去掉那个副标题」**。
@@ -2271,18 +2271,9 @@ fun GalleryScreen(
             label = "galleryTopBarHideOffset",
         )
         VeneraTopAppBar(
-            // 搜索态换名而不是继续叫「画廊」：那一屏做的事已经不是"看画廊"了。
-            title = if (svm.active) "搜索" else "画廊",
-            // 头图在场时大标题退场 —— 标题已由头图画成图上的白字（见上面的 hero 调用）。
-            // 与设置页同一套分工（`SettingsHome.kt` 那处的 `if (heroFile != null) "" else 大标题`）。
-            //
-            // ⚠️ **只在画廊首页让位**（判据 `heroActive`，见它的定义）：搜索态那一屏头图仍在背景里
-            // （主墙无条件组合），但顶栏左边该照常给标题 —— 这一格再空着就等于"搜索页左边
-            // 传空串而不是 null：miuix 的 `largeTitle` 是 String，空串即不渲染；其余调用点零影响。
-            //
-            // 同一条理由：这一格空着时，展开态顶栏会留下**一整行空白**（miuix 的 `expansion` 仍然占位），
-            // 读起来就是"搜索卡离顶部还有一大截"—— 填上「搜索」之后那一截是标题，不是空隙。
-            largeTitle = if (heroActive) "" else if (svm.active) "搜索" else "画廊",
+            // 画廊首页与其搜索态都是主 Tab，不再为页面名保留顶部空间。
+            title = "",
+            largeTitle = "",
             scrollBehavior = topBarBehavior,
             backdrop = topBarBackdrop,
             // 对齐不是抄数字：外壳就是右侧那排用的同一颗 [VeneraTopBarPill]（触达 48 / 视觉 40，批次 H 那一档）。

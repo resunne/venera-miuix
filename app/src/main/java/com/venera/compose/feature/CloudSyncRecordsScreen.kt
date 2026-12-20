@@ -100,7 +100,7 @@ fun CloudSyncRecordsScreen(
 
     Column(modifier = Modifier.fillMaxSize()) {
         VeneraTopAppBar(
-            title = "云同步记录",
+            title = "",
             actions = {
                 VeneraIconButton(onClick = onOpenConfig) {
                     Icon(

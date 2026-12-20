@@ -144,6 +144,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.viewmodel.compose.viewModel
 import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
@@ -243,7 +244,13 @@ fun SharedTransitionScope.AndroidFavoritesScreen(
         } else {
             tokens.spacing.segmentedHeight
         }) + tokens.spacing.space3 * 2
-    val topPadding = statusBarTop + VeneraTokens.spacing.topBarFloor + segmentedRowHeight + if (mode == FavoritesMode.Local && selection.active) 76.dp else 0.dp
+    // 分页器固定在状态栏下方的首行，内容紧接分页器底部开始。
+    // 不再额外避让一整行空的顶栏本体，否则标签栏与第一行元素之间会出现空白。
+    // 主标签栏已经由顶栏的 topContent 占据首行；各面板只需避开状态栏和该行。
+    // 画廊收藏的网格不能再把这段高度重复交给自己的 contentPadding，否则首屏会被推到
+    // 顶栏下方而看起来像“收藏图片没有加载”。
+    val topPadding = statusBarTop + segmentedRowHeight +
+        if (mode == FavoritesMode.Local && selection.active) 76.dp else 0.dp
 
     // 顶栏折叠判定：沿用 miuix TopAppBar 自己的阈值（collapsedFraction * 3 >= 1，
     // 即 smallTitle 出现的同一时刻），保证「分段切换器收起」与「小标题淡入」严格同步。
@@ -352,8 +359,8 @@ fun SharedTransitionScope.AndroidFavoritesScreen(
 
         // ── 统一顶栏：置于前景层，毛玻璃对底层内容进行物理级模糊 ──
         VeneraTopAppBar(
-            title = "收藏",
-            largeTitle = "收藏",
+            title = "",
+            largeTitle = "",
             scrollBehavior = topBarBehavior,
             backdrop = topBarBackdrop,
             actions = {
@@ -388,10 +395,17 @@ fun SharedTransitionScope.AndroidFavoritesScreen(
                     )
                 }
             },
-            bottomContent = {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    // 分段切换器只在顶置（未下滑）时出现：下滑折叠后顶栏不再同时挂着
-                    // 「网络收藏 / 本地收藏」两个按钮，让折叠态顶栏保持干净。
+            // 五项收藏分页器直接占据状态栏下方的首行，避免无标题顶栏留下整行空白。
+            // 仍沿用原来的折叠判定；下滑后它会和顶栏一起收起。
+            topContent = {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = statusBarTop)
+                        // topContent 与顶栏本体同处一个 Box。必须提升 z 轴，才能让
+                        // 分页器拿到点击；顶栏本体仍负责右上操作按钮。
+                        .zIndex(1f),
+                ) {
                     androidx.compose.animation.AnimatedVisibility(
                         visible = !topBarCollapsed,
                         enter = androidx.compose.animation.fadeIn() +
@@ -405,6 +419,10 @@ fun SharedTransitionScope.AndroidFavoritesScreen(
                             onModeChange = { selectMode(it) },
                         )
                     }
+                }
+            },
+            bottomContent = {
+                Column(modifier = Modifier.fillMaxWidth()) {
                     if (mode == FavoritesMode.Local && selection.active) {
                         // 选中的条目由**当前列表**过滤出来交给 ViewModel：ViewModel 不再持有
                         // 多选集合（那是 UI 的事），它只负责"对这批条目做动作"。

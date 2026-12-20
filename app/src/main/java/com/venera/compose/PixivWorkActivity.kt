@@ -32,6 +32,9 @@ class PixivWorkActivity : VeneraSubActivityBase() {
      */
     override val blurBehindEnabled: Boolean = false
 
+    /** Pixiv 大图页与图库大图保持相同的沉浸式全屏空间。 */
+    override val hideSystemBars: Boolean = true
+
     private val artistProfile = registerForActivityResult(ArtistProfileResultContract()) { outcome ->
         val (targetSite, artistName) = outcome ?: return@registerForActivityResult
         GallerySearchHandoff.postTag(targetSite, artistName)

@@ -1,13 +1,10 @@
 package com.venera.compose.components
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -15,16 +12,13 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
@@ -32,7 +26,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
  *
  * 设计特征：
  * 1. 紧凑贴底：高度 54dp，横向贯通贴边延伸至屏幕两侧，消除浮空割裂感，释放 22dp+ 纵向可用视野；
- * 2. 画框式细节（Morph Frame Pill）：未选中项隐藏文字保持极简，选中项平滑呈现文字并被精致圆角画框药丸包裹；
+ * 2. 画框式细节（Morph Frame Pill）：纯图标标签被精致圆角画框药丸包裹，名称保留给无障碍服务；
  * 3. 弹性果冻拉伸（Stretch & Rebound）：切换 Tab 时指示器在水平方向前缘突进拉伸、后缘追赶、到达后微超调回弹锁定，底板沉稳不动。
  */
 @Composable
@@ -81,7 +75,7 @@ fun VeneraDockedNavBar(
         ) {
             val totalWidth = maxWidth
             val cellWidth = totalWidth / tabCount
-            val basePillWidth = 78.dp
+            val basePillWidth = 48.dp
 
             // 监听目标位置变化，计算水平拉伸量
             var previousIndex by remember { mutableIntStateOf(selectedIndex) }
@@ -175,33 +169,12 @@ fun VeneraDockedNavBar(
                             },
                         contentAlignment = Alignment.Center
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center
-                        ) {
-                            AnimatedNavIcon(
-                                tab = tab,
-                                selected = isSelected,
-                                tint = contentColor,
-                                baseSize = if (isSelected) 22.dp else 21.dp
-                            )
-                            AnimatedVisibility(
-                                visible = isSelected,
-                                enter = fadeIn(spring(stiffness = Spring.StiffnessMedium)),
-                                exit = fadeOut(spring(stiffness = Spring.StiffnessHigh)),
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        text = tab.title,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = contentColor,
-                                        maxLines = 1,
-                                    )
-                                }
-                            }
-                        }
+                        AnimatedNavIcon(
+                            tab = tab,
+                            selected = isSelected,
+                            tint = contentColor,
+                            baseSize = if (isSelected) 22.dp else 21.dp
+                        )
                     }
                 }
             }

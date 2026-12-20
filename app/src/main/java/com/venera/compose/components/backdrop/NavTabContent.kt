@@ -13,14 +13,10 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -29,15 +25,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.venera.compose.components.AnimatedNavIcon
 import com.venera.compose.components.VeneraNavTab
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
- * 单个导航项。图标、颜色与字重共同表达选中态；
+ * 单个纯图标导航项。图标形态与颜色共同表达选中态；
  * 按压放大比例读 [LocalLiquidBottomTabScale]（由官方组件在外层提供）。
  */
 @Composable
@@ -76,21 +70,13 @@ fun RowScope.VeneraLiquidNavTab(
                 scaleY = tabScale
             },
         horizontalAlignment = Alignment.CenterHorizontally,
-        // 官方用 spacedBy(2.dp, CenterVertically) 而非 Arrangement.Center + 手写 Spacer：
-        // 排版由 Column 统一负责，图标与标签作为整体垂直居中。
-        verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically)
+        verticalArrangement = Arrangement.Center,
     ) {
         AnimatedNavIcon(
             tab = tab,
             selected = selected,
             tint = contentColor,
             baseSize = if (selected) 23.dp else 21.dp,
-        )
-        Text(
-            text = tab.title,
-            fontSize = 10.sp,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-            color = contentColor,
         )
     }
 }

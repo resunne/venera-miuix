@@ -29,11 +29,11 @@ import com.venera.compose.source.InstalledSourceMeta
  *
  * 本文件零 Android 依赖，编解码能被 `:app:test` 真用例钉住。
  */
-/** 三栏整机状态的导出开关。默认全关：凭据和脚本不该默认进一份会被分享的归档。 */
+/** 三栏整机状态的导出开关。默认全开；归档含凭据和脚本，不应分享给他人。 */
 data class BackupExtraOptions(
-    val includePreferences: Boolean = false,
-    val includeCookies: Boolean = false,
-    val includeSourceScripts: Boolean = false,
+    val includePreferences: Boolean = true,
+    val includeCookies: Boolean = true,
+    val includeSourceScripts: Boolean = true,
 )
 
 object SyncExtrasBackup {

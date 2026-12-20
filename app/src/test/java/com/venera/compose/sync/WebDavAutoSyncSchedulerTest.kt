@@ -7,6 +7,19 @@ import org.junit.Test
 class WebDavAutoSyncSchedulerTest {
 
     @Test
+    fun `WebDAV默认开启周期同步和整机状态备份`() {
+        val config = WebDavConfig()
+        assertEquals(true, config.autoSync)
+        assertEquals(3L, config.autoSyncIntervalMinutes)
+        assertEquals(true, config.includePreferences)
+        assertEquals(true, config.includeCookies)
+        assertEquals(true, config.includeSourceScripts)
+        assertEquals(true, BackupExtraOptions().includePreferences)
+        assertEquals(true, BackupExtraOptions().includeCookies)
+        assertEquals(true, BackupExtraOptions().includeSourceScripts)
+    }
+
+    @Test
     fun `小于下限按两分钟下发`() {
         assertEquals(2L, WebDavAutoSyncScheduler.normalizeIntervalMinutes(0))
         assertEquals(2L, WebDavAutoSyncScheduler.normalizeIntervalMinutes(1))

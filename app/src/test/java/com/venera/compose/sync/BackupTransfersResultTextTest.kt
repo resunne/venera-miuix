@@ -120,7 +120,7 @@ class BackupTransfersResultTextTest {
     @Test
     fun `恢复了几个源的账号必须报出来`() {
         // 不说出来，用户没法判断这份包到底带没带登录态 ——
-        // 这一栏默认不进包，所以"0 个源"是常态而非异常，更不能编一句"已恢复"。
+        // 用户可以关闭这栏，所以"0 个源"仍可能是常态，更不能编一句"已恢复"。
         val text = BackupTransfers.describeResult(summary(sourceAccounts = 4))
         assertTrue(text, text.contains("漫画源账号 4 个"))
         // 顺带说明前提：本机没装的源恢复不了，用户才不会以为备份坏了。

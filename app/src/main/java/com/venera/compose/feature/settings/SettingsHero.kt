@@ -263,21 +263,23 @@ internal fun SettingsHeroImage(
                     top = topBarInset + TopAppBarDefaults.CollapsedHeight,
                 ),
         ) {
-            Text(
-                text = title,
-                // 头图上的白字**顶替的是顶栏大标题那一格**（hero 在场时 `largeTitle` 传空串），
-                // 所以字号必须跟 `largeTitle` 同档 —— miuix 给 largeTitle 用的是
-                // `MiuixTheme.textStyles.title1.fontSize`（`TopAppBar.kt:763`），这里直接读**同一个
-                // 主题槽位**。原来是 `tokens.type.screenTitle`（MD3 22 / MIUIX 24sp），比原生大标题
-                //
-                // 字重从 `weightSemibold` 改成与原生**逐字同值**的 `FontWeight.Normal`
-                // （`TopAppBar.kt:764`）。前一版留 SemiBold 的理由是"白字压亮图要有厚度"，
-                // 但代价是切页时同一档标题两种笔画粗细（实测墨覆盖率 37.0% vs 31.6%），
-                // 用户口径是"切换页面会很奇怪"⇒ 粗细让位，对比度交给顶 scrim 单独兜。
-                fontSize = MiuixTheme.textStyles.title1.fontSize,
-                fontWeight = FontWeight.Normal,
-                color = ImageOverlayColors.OnImage,
-            )
+            if (title.isNotBlank()) {
+                Text(
+                    text = title,
+                    // 头图上的白字**顶替的是顶栏大标题那一格**（hero 在场时 `largeTitle` 传空串），
+                    // 所以字号必须跟 `largeTitle` 同档 —— miuix 给 largeTitle 用的是
+                    // `MiuixTheme.textStyles.title1.fontSize`（`TopAppBar.kt:763`），这里直接读**同一个
+                    // 主题槽位**。原来是 `tokens.type.screenTitle`（MD3 22 / MIUIX 24sp），比原生大标题
+                    //
+                    // 字重从 `weightSemibold` 改成与原生**逐字同值**的 `FontWeight.Normal`
+                    // （`TopAppBar.kt:764`）。前一版留 SemiBold 的理由是"白字压亮图要有厚度"，
+                    // 但代价是切页时同一档标题两种笔画粗细（实测墨覆盖率 37.0% vs 31.6%），
+                    // 用户口径是"切换页面会很奇怪"⇒ 粗细让位，对比度交给顶 scrim 单独兜。
+                    fontSize = MiuixTheme.textStyles.title1.fontSize,
+                    fontWeight = FontWeight.Normal,
+                    color = ImageOverlayColors.OnImage,
+                )
+            }
             if (!subtitle.isNullOrBlank()) {
                 Text(
                     text = subtitle,

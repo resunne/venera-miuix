@@ -68,12 +68,12 @@ fun SyncBackupScreen(
     var password by remember { mutableStateOf(config.password) }
     var remotePath by remember { mutableStateOf(config.remotePath) }
 
-    // 周期同步：开关、分钟数、账号档都从已保存配置读；分钟数用文本态，避免输入中就被钳成 15。
+    // 周期同步：开关、分钟数、账号档都从已保存配置读；分钟数用文本态，避免输入中就被钳到下限。
     var autoSync by remember { mutableStateOf(config.autoSync) }
     var autoSyncIntervalText by remember { mutableStateOf(config.autoSyncIntervalMinutes.toString()) }
     val normalizedInterval = autoSyncIntervalText.toLongOrNull()
         ?.let { WebDavAutoSyncScheduler.normalizeIntervalMinutes(it) }
-        ?: 60L
+        ?: 3L
 
     // 整机状态三栏：默认跟随已保存配置；改了但没点保存也照样作用于本次上传/导出。
     var includePreferences by remember { mutableStateOf(config.includePreferences) }
@@ -228,7 +228,7 @@ fun SyncBackupScreen(
                             value = autoSyncIntervalText,
                             onValueChange = { raw -> autoSyncIntervalText = raw.filter { it.isDigit() }.take(6) },
                             label = "同步周期（分钟）",
-                            placeholder = "60",
+                            placeholder = "3",
                             singleLine = true,
                             enabled = autoSync,
                             modifier = Modifier.fillMaxWidth(),
@@ -241,9 +241,9 @@ fun SyncBackupScreen(
 
                         Spacer(modifier = Modifier.height(10.dp))
 
-                        // 整机状态三栏：默认全关。这三栏含凭据与可执行脚本，必须显式勾选。
+                        // 整机状态三栏默认全开；这三栏含凭据与可执行脚本，提醒用户勿分享归档。
                         Text(
-                            text = "整机状态（默认不进包，含凭据/脚本请勿分享备份文件）",
+                            text = "整机状态（默认进包，含凭据/脚本请勿分享备份文件）",
                             fontSize = VeneraTokens.type.badge,
                             color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.5f),
                         )

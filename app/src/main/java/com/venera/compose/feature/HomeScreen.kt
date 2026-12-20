@@ -174,27 +174,25 @@ fun SharedTransitionScope.AndroidHomeScreen(
             // 分区之间 12dp（原 16dp）：与顶部收紧同一个诉求 —— 一屏里能多看见一块内容。
             verticalArrangement = Arrangement.spacedBy(tokens.spacing.space6),
         ) {
-            // 1. 顶部问候与标题区
+            // 1. 顶部问候区（页面名不再占用内容首行）
             item(key = "hero-header") {
                 // hero 自己不再垫上边距（那一截已经由 contentPadding 精确算过）：
                 // 这里再加一份就是「标题离顶还有一大截」的第二只手。
                 Column(modifier = Modifier.padding(start = tokens.spacing.space1, bottom = tokens.spacing.space2)) {
                     Row(
-                        verticalAlignment = Alignment.Bottom,
+                        verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Text(
-                            text = "首页",
-                            fontSize = 30.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = tokens.color.textPrimary,
-                            lineHeight = tokens.type.lineHeightDisplay,
+                            text = greeting,
+                            fontSize = 13.5.sp,
+                            color = tokens.color.textSecondary,
+                            letterSpacing = 0.02.sp
                         )
                         if (ui.streakDays > 0) {
                             Surface(
                                 shape = RoundedCornerShape(11.dp),
                                 color = Color(0xFFE8A45C).copy(alpha = HomeStreakTintAlpha),
-                                modifier = Modifier.padding(bottom = 4.dp)
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
@@ -212,13 +210,6 @@ fun SharedTransitionScope.AndroidHomeScreen(
                             }
                         }
                     }
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = greeting,
-                        fontSize = 13.5.sp,
-                        color = tokens.color.textSecondary,
-                        letterSpacing = 0.02.sp
-                    )
                 }
             }
 
@@ -750,7 +741,7 @@ fun SharedTransitionScope.AndroidHomeScreen(
 
         // 顶栏（去掉了刷新按钮）
         VeneraTopAppBar(
-            title = "首页",
+            title = "",
             largeTitle = "",
             scrollBehavior = topBarBehavior,
             backdrop = topBarBackdrop,

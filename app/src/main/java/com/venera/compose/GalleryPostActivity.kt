@@ -61,6 +61,9 @@ class GalleryPostActivity : VeneraSubActivityBase() {
      */
     override val deferredBlurBehind: Boolean = true
 
+    /** 大图页隐藏状态栏与导航栏，让图片使用完整屏幕。 */
+    override val hideSystemBars: Boolean = true
+
     override fun onCreate(savedInstanceState: Bundle?) {
         val siteKey = intent.getStringExtra(EXTRA_SITE).orEmpty()
         // 站点键只可能由 openGalleryPost 产出，认不出来就是编码错了：

@@ -75,7 +75,7 @@ object WebDavAutoSyncScheduler {
      */
     const val MIN_INTERVAL_MINUTES = 2L
 
-    /** 用户在输入框里填的分钟数 → 真正下发的周期。非法值退回默认一小时。 */
+    /** 用户在输入框里填的分钟数 → 真正下发的周期；低于下限的值按最小周期下发。 */
     fun normalizeIntervalMinutes(raw: Long): Long =
         if (raw < MIN_INTERVAL_MINUTES) MIN_INTERVAL_MINUTES else raw
 

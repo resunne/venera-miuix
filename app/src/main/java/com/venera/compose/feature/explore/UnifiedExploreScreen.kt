@@ -392,7 +392,7 @@ fun UnifiedExploreScreen(
             contentPadding = PaddingValues(
                 start = VeneraTokens.spacing.rowHorizontal,
                 end = VeneraTokens.spacing.rowHorizontal,
-                top = statusBarTop + VeneraTokens.spacing.topBarFloor,
+                top = statusBarTop + VeneraTokens.spacing.topBarCollapsedHeight,
                 bottom = LocalBottomBarClearance.current,
             ),
             verticalArrangement = Arrangement.spacedBy(VeneraTokens.spacing.sectionGap)
@@ -780,8 +780,8 @@ fun UnifiedExploreScreen(
         }
 
         VeneraTopAppBar(
-            title = "搜索与发现",
-            largeTitle = "搜索与发现",
+            title = "",
+            largeTitle = "",
             scrollBehavior = topBarBehavior,
             backdrop = topBarBackdrop,
             actions = {

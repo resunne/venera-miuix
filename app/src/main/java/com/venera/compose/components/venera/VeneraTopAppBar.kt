@@ -82,6 +82,8 @@ val LocalTopBarBackdrop = compositionLocalOf<Backdrop?> { null }
  * @param actions 右侧操作图标集合。
  * @param bottomContent 顶栏下方常驻内容（如分类 Tab 等）。
  *   画廊用它"双击回到顶部"。**默认 null ⇒ 其余 12 个调用点零改动、零行为差异**。
+ * @param topContent 置于状态栏下方、折叠栏行之上的常驻内容。适合没有页面标题、需要把主分页器
+ *   直接放到顶端的页面；默认空内容，不改变现有调用点的布局。
  *
  *   ⚠️ 手势与顶栏内的动作钮是**并存**的：`detectTapGestures` 挂在顶栏这层 Box 上，
  *   而 `actions` 里那些 `VeneraTopBarPill` 各有自己的 clickable，子组件先消费点击事件，
@@ -104,6 +106,7 @@ fun VeneraTopAppBar(
     navigationIcon: @Composable () -> Unit = {},
     actions: @Composable RowScope.() -> Unit = {},
     bottomContent: @Composable () -> Unit = {},
+    topContent: @Composable () -> Unit = {},
     onDoubleTap: (() -> Unit)? = null,
     scrollProgressOverride: State<Float>? = null,
 ) {
@@ -167,7 +170,10 @@ fun VeneraTopAppBar(
     // 那一整行空大标题由外层 `clipToBounds` 裁掉 —— "钉成折叠态高度"照样成立，而 miuix 内部
     // 那套 `insets padding + verticalCenter` 一点不动，`actionIcons` 便落回 `inset + 26dp`，
     // 与自绘小标题**同一条线**。
-    val pinCollapsedHeight = scrollProgressOverride != null && largeTitle.isEmpty()
+    // 两个标题都为空是显式的「无页面标题」模式：保留导航与操作行，但不再为大标题留位。
+    // 原有覆盖进度路径继续只吃 largeTitle 判据，行为不变。
+    val pinCollapsedHeight = scrollProgressOverride != null && largeTitle.isEmpty() ||
+        (title.isEmpty() && largeTitle.isEmpty())
     // 钉高度那一路用的像素高度 = `顶部 inset + 折叠高度`。组合期取好：`layout{}` 是测量期，
     // 那里读不到 `collapsedTopInset` 这个组合期局部量。
     val pinnedBarHeightPx = with(density) {
@@ -356,6 +362,11 @@ fun VeneraTopAppBar(
                 )
             }
         }
+
+        // 页面没有标题时，把主分页器放在顶栏本体之后绘制。
+        // 只有分页器自身的 clickable 子项命中触摸，透明的外层 Box 不会拦截右侧 actions。
+        topContent()
+
     }
 }
 
