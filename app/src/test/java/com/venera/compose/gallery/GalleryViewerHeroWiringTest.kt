@@ -95,22 +95,20 @@ class GalleryViewerHeroWiringTest {
      * 钉"整格撤掉"而不是"高度变小"：把 padding 改成小一点的数照样编译，屏上仍是悬浮卡。
      */
     @Test
-    fun `整屏档撤掉三面留白`() {
+    fun `整屏档撤掉顶部留白且图片吃满宽度`() {
         val lines = postScreen()
         assertEquals(
             "顶部让开状态栏那一格必须整格不摆",
             1,
             lines.count { it.contains("if (!fullBleed) Spacer(modifier = Modifier.height(statusBarTop") },
         )
-        assertEquals(
-            "底部让开底栏净空那一格必须整格不摆",
-            1,
-            lines.count { it.contains("if (!fullBleed) Spacer(modifier = Modifier.height(LocalBottomBarClearance") },
+        assertTrue(
+            "底部操作区已在布局流里，不该再留一块悬浮净空",
+            lines.none { it.contains("Spacer(modifier = Modifier.height(maxOf(") },
         )
-        assertEquals(
-            "左右那两枚 screenHorizontal 必须换成 0",
-            1,
-            lines.count { it.contains("padding(horizontal = if (fullBleed) 0.dp else tokens.spacing.screenHorizontal)") },
+        assertTrue(
+            "图片左右不再留白（展示面积最大化）",
+            lines.none { it.contains("padding(horizontal = if (fullBleed)") },
         )
         assertTrue("整屏档的判据是页轴（不是入口姓什么）", lines.any { it.contains("val fullBleed = axis != null") })
     }
@@ -128,5 +126,42 @@ class GalleryViewerHeroWiringTest {
             toolbar().any { it.trim() == "showInfo: Boolean," },
         )
         assertEquals("信息钮那一格只挂一处判据", 1, toolbar().count { it.contains("if (showInfo) {") })
+    }
+
+    /** 左下角常驻组合：返回/收藏并下载/下一页/上一页，与 dock 同一行，不跟 chrome 显隐。 */
+    @Test
+    fun `左下角常驻组合不跟 chrome 隐藏`() {
+        val lines = postScreen()
+        assertTrue("左下角常驻组合没接上", lines.any { it.contains("GalleryViewerEdgeControls(") })
+        assertTrue("上一页没用圆角折线图标", lines.any { it.contains("imageVector = Icons.Rounded.ChevronLeft") })
+        assertTrue("下一页没用圆角折线图标", lines.any { it.contains("imageVector = Icons.Rounded.ChevronRight") })
+        assertTrue("上一页没有无障碍描述", lines.any { it.contains("contentDescription = \"上一页\"") })
+        assertTrue("下一页没有无障碍描述", lines.any { it.contains("contentDescription = \"下一页\"") })
+        // 用户要求调换位置：下一页排在上一页之前（都在左下角常驻组合里）。
+        val nextAt = lines.indexOfFirst { it.contains("contentDescription = \"下一页\"") }
+        val prevAt = lines.indexOfFirst { it.contains("contentDescription = \"上一页\"") }
+        assertTrue("下一页没有排在上一页之前（位置没调换）", nextAt in 0 until prevAt)
+        // ♥ 移到第二位：返回之后、两枚翻页钮之前。
+        val backAt = lines.indexOfFirst { it.contains("GalleryViewerBackButton(") }
+        val favAt = lines.indexOfFirst { it.contains("onClick = onFavoriteAndDownload") }
+        assertTrue("收藏并下载没排在返回之后", backAt in 0 until favAt)
+        assertTrue("收藏并下载没排在两枚翻页钮之前（应占第二位）", favAt in 0 until nextAt)
+        // 只有左上角 AI 标记与底部 dock 两处跟 chrome 显隐；常驻组合不许再包一层。
+        assertEquals("跟 chrome 显隐的浮层应当只剩两处（AI 标记 + 底部 dock）", 2, lines.count { it.contains("visible = showChrome && !zoomedIn") })
+        assertTrue("页码已搬到左下角常驻行", lines.any { it.contains("GalleryViewerPageCounter(") })
+        assertTrue(
+            "底部 dock 不该再浮在图上（应住进底部操作区的布局流）",
+            lines.none { it.contains("modifier = Modifier.align(Alignment.BottomEnd)") },
+        )
+        // dock 与左下常驻组合要同一行：两行各自的 Row 合并成一行，宽度不够时按档收紧按钮。
+        assertTrue(
+            "底栏没有按宽度挑档（两行结构会复辟）",
+            lines.any { it.contains("val barButtonSize = when {") },
+        )
+        // 用户要求压低两条栏：宽屏按钮降到 28dp（pill 高 32dp），不再用 40/48 那一档。
+        assertTrue(
+            "两条栏没有压低（按钮应降到 28dp）",
+            lines.any { it.contains("else -> 28.dp") },
+        )
     }
 }

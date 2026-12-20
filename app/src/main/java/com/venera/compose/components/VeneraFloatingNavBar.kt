@@ -41,6 +41,7 @@ enum class VeneraNavTab(
     GALLERY("图廊", Icons.Outlined.Image, Icons.Filled.Image),
     FAVORITES("收藏", Icons.Outlined.BookmarkBorder, Icons.Filled.Bookmark),
     DOWNLOADS("下载", Icons.Outlined.CloudDownload, Icons.Filled.CloudDownload),
+    CLOUD_SYNC("云同步", Icons.Outlined.CloudSync, Icons.Filled.CloudSync),
 }
 
 /**

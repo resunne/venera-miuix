@@ -1,6 +1,5 @@
 package com.venera.compose.gallery.ui
 
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,14 +12,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
 import androidx.compose.material3.CircularWavyProgressIndicator
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
-import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.Dp
@@ -90,9 +86,6 @@ internal fun GalleryForYouPage(
      * （网络收藏那一屏为此撤过它）。这里把行摆在 header 里 **chrome 之后**，
      * 于是它长在"搜索框下面那块区域"，下拉时整页跟着它下移，也就是用户要的弹性。
      */
-    onRefresh: (() -> Unit)? = null,
-    /** 这一次下拉是否还在刷新。由调用方按"用户下拉发起 + 各腿的 loading 起落"判定。 */
-    refreshing: Boolean = false,
     /**
      * 这一面墙上**站方自己起的标题**（`uid → 标题`）。
      *
@@ -121,14 +114,6 @@ internal fun GalleryForYouPage(
     val pageModifier = Modifier
         .fillMaxSize()
         .blurBackdropSource(backdrop)
-    // 下拉那一行的高度：由下拉进度 1:1 驱动，松手后停在满高，刷新完成收回。
-    // `rememberPullToRefreshState` **无条件**先建（写进 if 里就是条件调用 Composable）。
-    val pullState = rememberPullToRefreshState()
-    val pullProgress = if (refreshing) 1f else pullState.distanceFraction.coerceIn(0f, 1f)
-    val pullRowHeight by animateDpAsState(
-        targetValue = tokens.spacing.pullRefreshRowHeight * pullProgress,
-        label = "gallery-pull-row-height",
-    )
     val contentPadding = PaddingValues(
         start = tokens.spacing.screenHorizontal,
         end = tokens.spacing.screenHorizontal,
@@ -211,27 +196,6 @@ internal fun GalleryForYouPage(
                     // 位置是**用户点名的那一处**：「动画在搜索框下面的区域」。所以它必须排在
                     // `chrome` 之后、提示块之前 —— 排到 chrome 之前就成了"在搜索框上面"。
                     // 高度 0dp 时不占位，所以屏上有无这一行在静止态**逐像素一致**。
-                    if (onRefresh != null) {
-                        // 前一版只长高、内容为空 —— 下拉时整页确实被推开了一截，但屏上一个转的东西都没有，
-                        // 读起来是"页面被我拉歪了"而不是"正在刷新"。行高由手势驱动，环跟着行高淡入，
-                        // 所以「刚拉一点点」时它只是隐约一枚、「松手后满高」时才完整。
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(pullRowHeight),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            if (pullProgress > 0f) {
-                                CircularWavyProgressIndicator(
-                                    modifier = Modifier
-                                        .size(tokens.spacing.loaderInline)
-                                        .alpha(pullProgress.coerceIn(0f, 1f)),
-                                    color = tokens.color.primary,
-                                    trackColor = tokens.color.surfaceVariant,
-                                )
-                            }
-                        }
-                    }
                     //
                     // 槽位恒在、判空在内部（理由见 [GalleryCardsGrid] 的 header 注释）。
                     // 少了一站必须占一条**可见**的位置：两站混摆静默退化成单源，
@@ -266,21 +230,7 @@ internal fun GalleryForYouPage(
             },
         )
     }
-    if (onRefresh == null) {
-        grid()
-    } else {
-        // `indicator = {}`：M3 那颗圆环浮在整个 Box 的顶上（= 顶栏/状态栏那一带），
-        // 与"动画在搜索框下面"正好相反，也跟折叠顶栏抢位置。位置由上面那行自己说了。
-        PullToRefreshBox(
-            isRefreshing = refreshing,
-            onRefresh = onRefresh,
-            state = pullState,
-            indicator = {},
-            modifier = Modifier.fillMaxSize(),
-        ) {
-            grid()
-        }
-    }
+    grid()
 }
 
 /**

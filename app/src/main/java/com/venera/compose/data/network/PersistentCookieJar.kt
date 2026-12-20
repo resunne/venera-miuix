@@ -22,6 +22,8 @@ class PersistentCookieJar(context: Context) : CookieJar {
     }
     private val gson = Gson()
     private val memoryStore = ConcurrentHashMap<String, MutableList<SerializableCookie>>()
+    /** 只在整机备份恢复后整套 reload 时用，别和网络请求的读写抢同一个桶。 */
+    private val reloadLock = Any()
 
     init {
         com.venera.compose.StartupTrace.timed("CookieJar: loadFromPrefs") { loadFromPrefs() }
@@ -29,6 +31,21 @@ class PersistentCookieJar(context: Context) : CookieJar {
             migrateSubdomainCookiesToRegistrableDomain()
         }
         com.venera.compose.StartupTrace.mark("CookieJar: hosts=${memoryStore.size}")
+    }
+
+    /**
+     * 整机备份恢复后重新读盘。
+     *
+     * 这个 jar 在进程内是长命的：只写 SharedPreferences 不会让内存里的 `memoryStore`
+     * 变一个字节，表现就是「导入报成功，但请求还是匿名」。这里清掉内存桶再整套 reload，
+     * 与冷启动走同一条读法；迁移标记照旧只让子域迁移跑一次。
+     */
+    fun reloadFromPrefs() {
+        synchronized(reloadLock) {
+            memoryStore.clear()
+            loadFromPrefs()
+            migrateSubdomainCookiesToRegistrableDomain()
+        }
     }
 
     /**

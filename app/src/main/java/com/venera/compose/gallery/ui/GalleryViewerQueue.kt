@@ -23,6 +23,16 @@ object GalleryViewerQueue {
     private var posts: List<GalleryPost> = emptyList()
 
     /**
+     * 当前这面墙的续页通道。与 [posts] 一样是"打开方在点击那一刻写进来"的交接件；
+     * [set] 会把它清成 null —— 新开一面墙（日榜 / 收藏 / 画师页这些不续页的墙）时，
+     * 绝不能让上一面瀑布流的续页把手残留下来，否则大图页翻到尾会去叫一面已经不在屏上的墙取数。
+     */
+    private var more: GalleryViewerLoadMore? = null
+
+    /** 大图页最后一次停下的作品；由来源墙在 ON_RESUME 时取一次并定位。 */
+    private var viewedUid: String? = null
+
+    /**
      * 打开一面墙时调（在跳转之前）。顺序即屏上顺序。
      *
      * 顺手把 [PixivWorkWallHandoff] 那一笔清掉：它的语义是
@@ -31,8 +41,32 @@ object GalleryViewerQueue {
      */
     fun set(list: List<GalleryPost>) {
         posts = list
+        more = null
+        viewedUid = null
         PixivWorkWallHandoff.clear()
     }
+
+    /**
+     * 给刚写进来的这面墙挂上续页通道（紧跟 [set] 调）。
+     *
+     * 单独一枚而不是塞进 [set] 的形参：打开方有两类 —— 可续页的瀑布流与不可续页的墙，
+     * 后者只调 [set]，[set] 顺手把上一面墙的续页把手清掉，就不会出现"这面墙其实翻到底了
+     * 却还在续上一面墙的页"。
+     */
+    fun attachLoadMore(source: GalleryViewerLoadMore?) {
+        more = source
+    }
+
+    /** 大图页取这面墙的续页通道；不可续页 / 深链进来时返回 null。 */
+    fun loadMoreSource(): GalleryViewerLoadMore? = more
+
+    /** 记录大图当前作品。只记身份，不在这里操作后台那张网格。 */
+    fun reportViewedUid(uid: String) {
+        viewedUid = uid
+    }
+
+    /** 来源墙恢复前台时读取；读走即清，避免下次回到画廊重复跳动。 */
+    fun consumeViewedUid(): String? = viewedUid.also { viewedUid = null }
 
     /**
      * 取"与 [site] # [postId] 同墙的那一组"，供大图页左右翻。
@@ -44,4 +78,20 @@ object GalleryViewerQueue {
         val uid = "${site.routeKey}:$postId"
         return if (posts.any { it.uid == uid }) posts else emptyList()
     }
+}
+
+/**
+ * 把大图当前作品换算成瀑布流的懒列表序号。
+ *
+ * 首页卡片前面还有 header 与节头，不能直接把卡片下标交给 `scrollToItem`；
+ * 搜索墙没有这些前导项，调用方传 0 即可。作品已不在墙上时返回 null。
+ */
+internal fun viewerReturnItemIndex(
+    posts: List<GalleryPost>,
+    viewedUid: String,
+    leadingItemCount: Int,
+): Int? {
+    if (leadingItemCount < 0) return null
+    val cardIndex = posts.indexOfFirst { it.uid == viewedUid }
+    return if (cardIndex < 0) null else leadingItemCount + cardIndex
 }

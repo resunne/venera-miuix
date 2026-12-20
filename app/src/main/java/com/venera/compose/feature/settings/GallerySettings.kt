@@ -23,6 +23,7 @@ import androidx.compose.ui.draw.clip
 import com.venera.compose.gallery.domain.GallerySaveFormatHelper
 
 import android.widget.Toast
+import android.os.Environment
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
@@ -35,17 +36,23 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import com.venera.compose.data.prefs.VeneraPreferences
+import com.venera.compose.components.venera.VeneraDialog
 import com.venera.compose.ui.tokens.VeneraTokens
 import com.venera.compose.download.ComicStorageRoot
 import com.venera.compose.feature.sourcemanage.GalleryAccountCard
 import com.venera.compose.feature.sourcemanage.SauceNaoKeyCard
 import com.venera.compose.gallery.data.GalleryImageLoader
 import com.venera.compose.gallery.data.GalleryPorts
+import com.venera.compose.gallery.data.GallerySaveTarget
 import com.venera.compose.gallery.domain.GalleryAnimatedMode
 import com.venera.compose.gallery.domain.PixivPageSeam
 import com.venera.compose.gallery.domain.PixivImageQuality
@@ -93,6 +100,9 @@ internal fun GallerySettings(prefs: VeneraPreferences, onBack: () -> Unit) {
     val saveFormat by prefs.gallerySaveFormat.collectAsState()
     var formatDialogVisible by remember { mutableStateOf(false) }
     val customDownloadPath by prefs.galleryDownloadPath.collectAsState()
+    var pendingPermissionPath by remember { mutableStateOf<String?>(null) }
+    var showPermissionPrompt by remember { mutableStateOf<String?>(null) }
+    var permissionResumeTick by remember { mutableIntStateOf(0) }
     // 大图页那四条（批次 C1）：常亮 / 音量键 / 连播间隔 / 智能预加载。
     val keepScreenOn by prefs.galleryKeepScreenOn.collectAsState()
     val volumeKeyTurn by prefs.galleryVolumeKeyTurn.collectAsState()
@@ -107,6 +117,7 @@ internal fun GallerySettings(prefs: VeneraPreferences, onBack: () -> Unit) {
     val hideBottomBar by prefs.galleryHideBottomBar.collectAsState()
     val watercolorBeta by prefs.galleryWatercolorBeta.collectAsState()
     val downloadToast by prefs.galleryDownloadToast.collectAsState()
+    val downloadFailToast by prefs.galleryDownloadFailToast.collectAsState()
     val pixivWorkSeam by prefs.pixivWorkSeam.collectAsState()
     val pixivWorkDetailsInFlow by prefs.pixivWorkDetailsInFlow.collectAsState()
 
@@ -116,6 +127,24 @@ internal fun GallerySettings(prefs: VeneraPreferences, onBack: () -> Unit) {
      */
     val history = remember { GalleryPorts.of(context).history }
     val historyRows = history?.rows?.collectAsState()?.value ?: emptyList()
+
+    // 公共目录的「所有文件访问」授权在系统页完成；回来后才提交画廊目录，
+    // 避免先记下一个下载时必然写不进去的路径。
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) permissionResumeTick++
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(permissionResumeTick) {
+        val path = pendingPermissionPath ?: return@LaunchedEffect
+        if (!Environment.isExternalStorageManager()) return@LaunchedEffect
+        pendingPermissionPath = null
+        prefs.setGalleryDownloadPath(path)
+        Toast.makeText(context, "下载到：$path", Toast.LENGTH_SHORT).show()
+    }
 
     // 磁盘读数与探针一样：都不许在组合期跑（数目录要开文件句柄）。
     var cacheBytes by remember { mutableLongStateOf(-1L) }
@@ -140,8 +169,14 @@ internal fun GallerySettings(prefs: VeneraPreferences, onBack: () -> Unit) {
                 ).show()
 
                 is DirChoice.Accept -> {
-                    prefs.setGalleryDownloadPath(outcome.path)
-                    Toast.makeText(context, "下载到：${outcome.path}", Toast.LENGTH_SHORT).show()
+                    if (GallerySaveTarget.needsAllFilesAccess(context, File(outcome.path)) &&
+                        !Environment.isExternalStorageManager()
+                    ) {
+                        showPermissionPrompt = outcome.path
+                    } else {
+                        prefs.setGalleryDownloadPath(outcome.path)
+                        Toast.makeText(context, "下载到：${outcome.path}", Toast.LENGTH_SHORT).show()
+                    }
                 }
             }
         }
@@ -264,7 +299,11 @@ internal fun GallerySettings(prefs: VeneraPreferences, onBack: () -> Unit) {
             )
             SettingsToggle(
                 "下载完成提示", downloadToast, { prefs.setGalleryDownloadToast(it) },
-                summary = "保存成功后弹一条系统 Toast；关掉后静默保存，失败仍会提示（默认关）。",
+                summary = "保存成功后弹一条系统 Toast；关掉后静默保存（默认关）。",
+            )
+            SettingsToggle(
+                "下载失败提示", downloadFailToast, { prefs.setGalleryDownloadFailToast(it) },
+                summary = "保存失败时弹一条系统 Toast 说明原因；关掉后静默失败，仅记日志（默认关）。",
             )
             // 全项目唯一入口在底栏第五格。
         }
@@ -400,6 +439,28 @@ internal fun GallerySettings(prefs: VeneraPreferences, onBack: () -> Unit) {
                 "漫画和画廊共用这些规则。",
             )
         }
+    }
+
+    showPermissionPrompt?.let { path ->
+        VeneraDialog(
+            show = true,
+            onDismissRequest = { showPermissionPrompt = null },
+            title = "需要「所有文件访问」权限",
+            content = {
+                Text(
+                    "画廊下载目录位于公共存储：\n$path\n\n" +
+                        "开启「所有文件访问」后，应用才能把图片写入这个目录。授权完成后会自动保存该目录。"
+                )
+            },
+            confirmText = "打开系统设置",
+            onConfirm = {
+                pendingPermissionPath = path
+                showPermissionPrompt = null
+                openAllFilesSettings(context)
+            },
+            dismissText = "取消",
+            onDismiss = { showPermissionPrompt = null },
+        )
     }
 
     if (formatDialogVisible) {

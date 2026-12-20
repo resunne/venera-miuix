@@ -174,6 +174,22 @@ private fun readBackSize(file: File): Long {
 }
 
 /**
+ * 本机已经有这一张了吗？桌面这一颗的命名是**固定档** [desktopSaveImageFileName]（`SITE_ID`，不含时间戳），
+ * 所以文件名本身就是身份 —— 按名字查盘就够，不必像安卓那边另建一张「身份 → 路径」台账。
+ * 两处意图相同、判据不同，各按各的命名约束来。
+ *
+ * 验盘那一步不能省：0 字节是「成功但空 body」的残留（[DesktopSaveImageCause.ZERO_BYTES] 那一档），
+ * 拿它当已下载，用户就永远存不回一张真图。
+ */
+internal fun desktopExistingSave(dir: File, post: GalleryPost): DesktopSaveImageOutcome.Saved? {
+    val file = File(dir, desktopSaveImageFileName(post))
+    if (!file.isFile) return null
+    val bytes = runCatching { Files.size(file.toPath()) }.getOrDefault(0L)
+    if (bytes <= 0L) return null
+    return DesktopSaveImageOutcome.Saved(name = file.name, path = file.absolutePath, bytesOnDisk = bytes)
+}
+
+/**
  * 按一次「存到本机」：问地址 → 取字节（走那颗共用件，冷缓存先取一趟）→ 写字节 → 念一行。
  *
  * ⚠️ 地址取的是**原图那一档**而不是屏上正在摆的那一档，这一点与批 54 那枚「复制图片」**刻意不同轨**：
@@ -185,6 +201,9 @@ internal suspend fun desktopSaveImageRun(
     dir: File,
     post: GalleryPost,
 ): DesktopSaveImageOutcome {
+    // 本机已有就直接交回那颗文件：连站方地址都不问、字节也不取。
+    // 这一关放在编排层而不是 [desktopSaveImageWrite]：后者是纯写件，重名让位的判据由它自己管。
+    desktopExistingSave(dir, post)?.let { return announce(it) }
     val url = desktopSaveImageUrl(post)
         ?: return announce(DesktopSaveImageOutcome.Refused(DesktopSaveImageCause.NO_FILE_URL, null))
     val bytes = desktopCoilBytes(context, url)

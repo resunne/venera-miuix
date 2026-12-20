@@ -15,6 +15,9 @@ import com.venera.compose.data.platform.CacheDirs
 import com.venera.compose.data.db.optTextValue
 import com.venera.compose.data.db.parseJsonArray
 import com.venera.compose.data.db.parseJsonObject
+import com.venera.compose.data.network.VeneraNetworkClient
+import com.venera.compose.data.platform.PreferenceKeys
+import com.venera.compose.data.platform.android.AndroidKeyValueStore
 import com.venera.compose.feature.favoriteimages.FavoriteImagesManager
 import com.venera.compose.feature.favoriteimages.ImageFavoriteBackupRows
 import com.venera.compose.gallery.data.GalleryArtistFollowsStore
@@ -38,7 +41,7 @@ import java.util.zip.ZipOutputStream
  * 1. 一键全量打包导出为标准 `.venera` 归档文件
  * 2. 跨设备双向还原
  *
- * ## 一份归档里有什么（9 个必选 member + 1 个可选，格式版本 5）
+ * ## 一份归档里有什么（9 个必选 member + 4 个可选，格式版本 5）
  *
  * | member | 内容 | 事实源 |
  * | --- | --- | --- |
@@ -52,8 +55,15 @@ import java.util.zip.ZipOutputStream
  * | `gallery_favorites.json` | 画廊收藏（含地址与尺寸，离线也能铺出收藏页） | `filesDir/gallery_favorites.json` |
  * | `image_favorites.json` | 插图收藏的**元数据 + 地址** | `favorite_images` |
  * | `source_accounts.json` | **可选**：漫画源登录态与源内设置 | `filesDir/comic_source/<key>.data` + 源元数据 |
+ * | `preferences.json` | **可选**：主偏好表整表（含类型标签） | `venera_preferences` |
+ * | `cookies.json` | **可选**：全局 Cookie 罐（按域名分桶） | `venera_cookies` |
+ * | `source_scripts.json` | **可选**：源脚本正文 + 已安装元数据 | `filesDir/comic_source` 下 `.js` + `venera_sources` |
  *
  * 统计页与首页摘要卡上的每个读数都是从 `reading_stats` 现算的，所以这张表进包 = 整页统计复现。
+ *
+ * 后三栏是**整机状态**，默认全关（见 [BackupExtraOptions]）：它们含凭据与可执行脚本，
+ * 而归档是会被下载到别处、被别的东西读到的文件。开启后导入是**合并**语义，
+ * 不覆盖归档里没带的那部分本机数据。
  *
  * ## 漫画源那一栏为什么是"可选的"
  *
@@ -76,8 +86,9 @@ import java.util.zip.ZipOutputStream
  * - **画师头像地址档**（`gallery_artist_avatars.json`）：可随时重取的解析结果，不是用户攒下的关系。
  *   代价是新设备第一次打开关注面板要为一位画师重发 2~4 笔 JSON。
  * - **画廊的 Feed 缓存与标签词典**：都可再生。
- * - **已安装源的脚本**（`comic_source` 目录下的 `.js`）：可从仓库重装；账号数据那一栏单独见上。
- * - 偏好设置、全局 Cookie 罐、下载任务与下载下来的图片。
+ * - 源脚本本来也可从仓库重装，所以默认不进包；显式开启 [BackupExtraOptions.includeSourceScripts]
+ *   才会把**用户手改过的那份**也搬走。
+ * - **下载任务与下载下来的图片**：体积大且可再生，始终不进包。
  *
  * **收藏这一路必须走 [LocalFavoritesManager]，不能直接写 SQL。**
  * 早期版本读写的是 `venera_core.db` 里的单表 `comic_favorite`，而那张表在
@@ -133,68 +144,133 @@ class BackupManager private constructor(private val context: Context) {
      *   —— 包里含登录凭据，**只有用户明确勾选才装进去**，不能让一次顺手点"导出"静默
      *   把全部源的账密与 token 写进一份会被随手分享出去的文件。
      * @param targetFile 落点；默认写应用私有 cache。
+     * @param extras 整机状态三栏；默认全关，含凭据/脚本的归档必须显式勾选。
      */
     suspend fun exportBackup(
         targetFile: File? = null,
         sourceAccountMode: SourceAccountMode = SourceAccountMode.NONE,
+        extras: BackupExtraOptions = BackupExtraOptions(),
     ): Result<File> = withContext(Dispatchers.IO) {
         try {
-            val db = core.reader()
             val outDir = CacheDirs.inCache(context.cacheDir, CacheDirs.BACKUPS)
             val timestamp = System.currentTimeMillis()
             val backupFile = targetFile ?: File(outDir, "venera_backup_$timestamp.venera")
             if (backupFile.exists()) backupFile.delete()
 
-            val historyJson = CoreTableBackup.exportTable(db, "comic_history")
-            val statsJson = CoreTableBackup.exportTable(db, "reading_stats")
-            val guardJson = CoreTableBackup.exportTable(db, "content_guard_rules")
-            val favoriteFoldersJson = exportFavoriteFolders()
-            val favoriteJson = exportFavoriteItems()
-            val imageFavoritesJson = exportImageFavorites()
-            // 一次取快照：打包期间用户又点了颗心，不该让 meta 的计数与包里的内容对不上。
-            val followsSnapshot = galleryFollows.follows.value
-            val galleryFavoritesSnapshot = galleryFavorites.favorites.value
-            val sourceAccountsJson = exportSourceAccounts(sourceAccountMode)
+            val bundle = collectSyncMembers(sourceAccountMode, extras)
 
             // 键序就是改造前逐次 put 的顺序，一个都没动（这份 JSON 要跨端、跨版本读）；
-            // 新增的计数一律**追加在末尾**，中间插一个键就会让所有历史锚点用例失真。
-            val metaJson = jsonObject(
-                listOf(
-                    "version" to FavoriteBackupRows.CURRENT_VERSION,
-                    "timestamp" to timestamp,
-                    "app" to "Venera Compose",
-                    "historyCount" to historyJson.size(),
-                    "favoriteCount" to favoriteJson.size(),
-                    "favoriteFolderCount" to favoriteFoldersJson.size(),
-                    "statsCount" to statsJson.size(),
-                    "guardCount" to guardJson.size(),
-                    "imageFavoriteCount" to imageFavoritesJson.size(),
-                    "galleryFollowCount" to followsSnapshot.size,
-                    "galleryFavoriteCount" to galleryFavoritesSnapshot.size,
-                    SourceAccountBackup.META_COUNT_KEY to (sourceAccountsJson?.size() ?: 0),
-                )
+            // 计数由 collectSyncMembers 按同一顺序产出，新增的计数一律**追加在末尾**。
+            val metaFields = mutableListOf<Pair<String, Any?>>(
+                "version" to FavoriteBackupRows.CURRENT_VERSION,
+                "timestamp" to timestamp,
+                "app" to "Venera Compose",
             )
+            metaFields += bundle.metaCounts
+            val metaJson = jsonObject(metaFields)
 
             ZipOutputStream(BufferedOutputStream(FileOutputStream(backupFile))).use { zos ->
                 addJsonEntry(zos, "meta.json", metaJson.toString())
-                addJsonEntry(zos, "history.json", historyJson.toString())
-                addJsonEntry(zos, FAVORITE_ENTRIES_JSON, favoriteJson.toString())
-                addJsonEntry(zos, FAVORITE_FOLDERS_JSON, favoriteFoldersJson.toString())
-                addJsonEntry(zos, "stats.json", statsJson.toString())
-                addJsonEntry(zos, "guard_rules.json", guardJson.toString())
-                addJsonEntry(zos, IMAGE_FAVORITES_JSON, imageFavoritesJson.toString())
-                addJsonEntry(zos, GALLERY_FOLLOWS_JSON, GalleryBackupRows.encodeFollows(followsSnapshot))
-                addJsonEntry(zos, GALLERY_FAVORITES_JSON, GalleryBackupRows.encodeFavorites(galleryFavoritesSnapshot))
-                // 没勾选就不写这个 member（而不是写一个空数组）：归档里"没有这一栏"
-                // 与"这一栏是空的"必须分得开，否则导入侧无从判断该不该清本机的登录态。
-                if (sourceAccountsJson != null) {
-                    addJsonEntry(zos, SourceAccountBackup.MEMBER, sourceAccountsJson.toString())
-                }
+                bundle.members.forEach { (name, json) -> addJsonEntry(zos, name, json) }
             }
 
             Result.success(backupFile)
         } catch (e: Exception) {
             Log.e(tag, "exportBackup failed", e)
+            Result.failure(e)
+        }
+    }
+
+    /** 一次导出的产物：member 名 → 正文，以及要写进 `meta.json` 的计数（顺序与旧版一致）。 */
+    private data class SyncMemberBundle(
+        val members: List<Pair<String, String>>,
+        val metaCounts: List<Pair<String, Any?>>,
+    )
+
+    /**
+     * 把"这次要同步的内容"收齐。
+     *
+     * 导出与指纹共用这一段：两处若各写一份，将来加一栏就会漏一边，
+     * 表现为"明明加了新数据，周期同步却说没变动"。
+     * member 顺序 = 旧版 zip 里的写入顺序，未勾选的可选栏**不写 member**（与旧版一致）。
+     */
+    private suspend fun collectSyncMembers(
+        sourceAccountMode: SourceAccountMode,
+        extras: BackupExtraOptions,
+    ): SyncMemberBundle {
+        val db = core.reader()
+        val historyJson = CoreTableBackup.exportTable(db, "comic_history")
+        val statsJson = CoreTableBackup.exportTable(db, "reading_stats")
+        val guardJson = CoreTableBackup.exportTable(db, "content_guard_rules")
+        val favoriteFoldersJson = exportFavoriteFolders()
+        val favoriteJson = exportFavoriteItems()
+        val imageFavoritesJson = exportImageFavorites()
+        // 一次取快照：打包期间用户又点了颗心，不该让 meta 的计数与包里的内容对不上。
+        val followsSnapshot = galleryFollows.follows.value
+        val galleryFavoritesSnapshot = galleryFavorites.favorites.value
+        val sourceAccountsJson = exportSourceAccounts(sourceAccountMode)
+
+        val members = mutableListOf<Pair<String, String>>()
+        members += "history.json" to historyJson.toString()
+        members += FAVORITE_ENTRIES_JSON to favoriteJson.toString()
+        members += FAVORITE_FOLDERS_JSON to favoriteFoldersJson.toString()
+        members += "stats.json" to statsJson.toString()
+        members += "guard_rules.json" to guardJson.toString()
+        members += IMAGE_FAVORITES_JSON to imageFavoritesJson.toString()
+        members += GALLERY_FOLLOWS_JSON to GalleryBackupRows.encodeFollows(followsSnapshot)
+        members += GALLERY_FAVORITES_JSON to GalleryBackupRows.encodeFavorites(galleryFavoritesSnapshot)
+
+        val metaCounts = mutableListOf<Pair<String, Any?>>(
+            "historyCount" to historyJson.size(),
+            "favoriteCount" to favoriteJson.size(),
+            "favoriteFolderCount" to favoriteFoldersJson.size(),
+            "statsCount" to statsJson.size(),
+            "guardCount" to guardJson.size(),
+            "imageFavoriteCount" to imageFavoritesJson.size(),
+            "galleryFollowCount" to followsSnapshot.size,
+            "galleryFavoriteCount" to galleryFavoritesSnapshot.size,
+            SourceAccountBackup.META_COUNT_KEY to (sourceAccountsJson?.size() ?: 0),
+        )
+        // 没勾选就不写这个 member（而不是写一个空数组）：归档里"没有这一栏"
+        // 与"这一栏是空的"必须分得开，否则导入侧无从判断该不该清本机的登录态。
+        if (sourceAccountsJson != null) {
+            members += SourceAccountBackup.MEMBER to sourceAccountsJson.toString()
+        }
+
+        if (extras.includePreferences) {
+            val values = AndroidKeyValueStore(context, PreferenceKeys.PREFS_NAME).allValues()
+            members += SyncExtrasBackup.PREFERENCES_MEMBER to SyncExtrasBackup.encodePreferences(values)
+            metaCounts += "preferenceCount" to values.size
+        }
+        if (extras.includeCookies) {
+            val values = AndroidKeyValueStore(context, PreferenceKeys.PREFS_COOKIES).allValues()
+            val cookiesJson = SyncExtrasBackup.encodeCookies(values)
+            members += SyncExtrasBackup.COOKIES_MEMBER to cookiesJson
+            metaCounts += "cookieHostCount" to (SyncExtrasBackup.decodeCookies(cookiesJson)?.size ?: 0)
+        }
+        if (extras.includeSourceScripts) {
+            val sourceScripts = exportSourceScripts()
+            members += SyncExtrasBackup.SOURCE_SCRIPTS_MEMBER to sourceScripts.first
+            metaCounts += "sourceScriptCount" to sourceScripts.second
+        }
+        return SyncMemberBundle(members, metaCounts)
+    }
+
+    /**
+     * 当前同步项的指纹，供周期任务判断"这一周期有没有必要动"。
+     *
+     * 内容与 [exportBackup] 完全同源，只是不写 zip、不含时间戳。
+     * 算不出来时返回失败，调用方应当**照旧同步**，别把"算不出指纹"当成"没变动"。
+     */
+    suspend fun computeSyncFingerprint(
+        sourceAccountMode: SourceAccountMode = SourceAccountMode.NONE,
+        extras: BackupExtraOptions = BackupExtraOptions(),
+    ): Result<String> = withContext(Dispatchers.IO) {
+        try {
+            val bundle = collectSyncMembers(sourceAccountMode, extras)
+            Result.success(SyncChangeDetector.fingerprint(bundle.members))
+        } catch (e: Exception) {
+            Log.e(tag, "computeSyncFingerprint failed", e)
             Result.failure(e)
         }
     }
@@ -225,6 +301,10 @@ class BackupManager private constructor(private val context: Context) {
             // 账号那一栏：缺 member（没勾选导出，或 v6 之前的归档）⇒ null，
             // 与"有这一栏但是空数组"分得开 —— 后者是"明确导出了、一个源都没有"。
             val sourceAccountsJson = readText(zip, SourceAccountBackup.MEMBER)
+            // 整机状态三栏：缺 member = 这次没带，与"带了但是空的"分得开。
+            val preferencesJson = readText(zip, SyncExtrasBackup.PREFERENCES_MEMBER)
+            val cookiesJson = readText(zip, SyncExtrasBackup.COOKIES_MEMBER)
+            val sourceScriptsJson = readText(zip, SyncExtrasBackup.SOURCE_SCRIPTS_MEMBER)
             val timestamp = readTimestamp(zip)
             zip.close()
 
@@ -232,6 +312,10 @@ class BackupManager private constructor(private val context: Context) {
             val incomingFollows = GalleryBackupRows.decodeFollows(galleryFollowsJson)
             val incomingGalleryFavorites = GalleryBackupRows.decodeFavorites(galleryFavoritesJson)
             val incomingSourceAccounts = SourceAccountBackup.decode(sourceAccountsJson)
+            // 这三栏也在动库之前解完：坏 JSON 必须在写任何存储之前就失败。
+            val incomingPreferences = SyncExtrasBackup.decodePreferences(preferencesJson)
+            val incomingCookies = SyncExtrasBackup.decodeCookies(cookiesJson)
+            val incomingSourceScripts = SyncExtrasBackup.decodeSourceScripts(sourceScriptsJson)
             val incomingImageFavorites = buildList {
                 for (i in 0 until imageFavoriteRows.size()) {
                     ImageFavoriteBackupRows.fromMap(asMap(imageFavoriteRows.objectAt(i)))?.let { add(it) }
@@ -262,8 +346,12 @@ class BackupManager private constructor(private val context: Context) {
             // 6. 画廊两块：写 store 单例，收藏页与首页那排入口当帧就看见，不需要重启
             val galleryFollowCount = galleryFollows.restore(incomingFollows)
             val galleryFavoriteCount = galleryFavorites.restore(incomingGalleryFavorites)
-            // 7. 漫画源账号与设置：只写数据档，**不装源脚本**（见 SourceAccountBackup 的文件头）
+            // 7. 整机状态三栏，顺序有讲究：先装脚本，账号那一栏按已装源合并，
+            //    脚本装好之后它才认得出同一批源；偏好与 Cookie 是独立的桶，先后无所谓。
+            val sourceScriptOutcome = restoreSourceScripts(incomingSourceScripts)
             val sourceAccountOutcome = restoreSourceAccounts(incomingSourceAccounts)
+            val preferenceCount = restorePreferences(incomingPreferences)
+            val cookieHostCount = restoreCookies(incomingCookies)
             Log.i(
                 tag,
                 "导入完成：$folderCount 个收藏夹 / $favoriteCount 本漫画收藏 / $imageFavoriteCount 张插图收藏 / " +
@@ -277,6 +365,14 @@ class BackupManager private constructor(private val context: Context) {
                         "跳过 ${sourceAccountOutcome.skipped} 个（本机未装该源）",
                 )
             }
+            if (incomingSourceScripts != null) {
+                Log.i(
+                    tag,
+                    "源脚本：恢复 ${sourceScriptOutcome.count} 份，跳过 ${sourceScriptOutcome.skipped} 份",
+                )
+            }
+            if (incomingPreferences != null) Log.i(tag, "偏好设置：恢复 $preferenceCount 枚（重启后生效）")
+            if (incomingCookies != null) Log.i(tag, "全局 Cookie：恢复 $cookieHostCount 个域名桶")
 
             Result.success(
                 BackupSummary(
@@ -292,6 +388,10 @@ class BackupManager private constructor(private val context: Context) {
                     galleryFollowCount = galleryFollowCount,
                     sourceAccountCount = sourceAccountOutcome.count,
                     sourceAccountSkipped = sourceAccountOutcome.skipped,
+                    preferenceCount = preferenceCount,
+                    cookieHostCount = cookieHostCount,
+                    sourceScriptCount = sourceScriptOutcome.count,
+                    sourceScriptSkipped = sourceScriptOutcome.skipped,
                 )
             )
         } catch (e: Exception) {
@@ -388,10 +488,35 @@ class BackupManager private constructor(private val context: Context) {
     }
 
     /**
+     * 打包源脚本正文与已安装元数据。
+     *
+     * 与账号那一栏的分别：这里带的是**代码**（用户可能手改过），不是凭据。
+     * 单个文件读不出来就跳过它，不让整包导出失败 —— 主体那九栏不该被一颗坏文件拖垮。
+     *
+     * @return `编码后的 member 文本` 与 `实际带走的脚本数`。
+     */
+    private fun exportSourceScripts(): Pair<String, Int> {
+        val metas = sourceManager.installedMetaSnapshot()
+        val files = metas.mapNotNull { meta ->
+            if (!SyncExtrasBackup.isValidScriptFileName(meta.fileName)) {
+                Log.w(tag, "源文件名不合法，跳过脚本导出：${meta.fileName}")
+                return@mapNotNull null
+            }
+            val content = runCatching { File(sourceManager.sourceFilePath(meta.fileName)).readText() }
+                .onFailure { Log.w(tag, "读源脚本 ${meta.fileName} 失败，跳过", it) }
+                .getOrNull() ?: return@mapNotNull null
+            meta.fileName to content
+        }
+        val encoded = SyncExtrasBackup.encodeSourceScripts(files, metas)
+        return encoded to files.size
+    }
+
+    /**
      * 恢复账号与源设置。返回**实际恢复了数据的源数**，以及因本机没装该源而跳过的源数。
      *
      * 口径与收藏/历史那两路一致，是**逐源合并**而非整目录覆盖：
-     * - 本机没装这个源 ⇒ 跳过并计数。**不装脚本**（脚本可从仓库重装，见 [SourceAccountBackup]），
+     * - 本机没装这个源 ⇒ 跳过并计数。账号那一栏**不装脚本**（脚本可从仓库重装，见
+     *   [SourceAccountBackup]；显式勾选的 `source_scripts.json` 是另一条独立路径），
      *   硬塞一份只有账号、没有脚本的数据档只会变成读不到的垃圾；这个数必须报到屏上，
      *   否则用户会以为"导入成功但登录态没回来"是备份坏了。
      * - 本机装了 ⇒ 只覆盖归档里**带了的那些键**，没带的（源自己的其它本地状态）保持不动。
@@ -433,6 +558,71 @@ class BackupManager private constructor(private val context: Context) {
 
     /** 恢复结果的两项计数。 */
     private data class SourceAccountOutcome(val count: Int, val skipped: Int)
+
+    /** 源脚本恢复结果：装进去的份数，与写法有误而跳过的份数。 */
+    private data class SourceScriptOutcome(val count: Int, val skipped: Int)
+
+    /**
+     * 恢复源脚本正文与状态位。合并语义：本机独有的源不动，归档里的按文件名覆盖。
+     *
+     * 单个脚本解析失败只跳过它 —— 一颗坏脚本不该让整包恢复失败；这个数要报到屏上，
+     * 否则用户看到的就是「脚本栏明明带了，恢复完还是没有那个源」。
+     */
+    private suspend fun restoreSourceScripts(
+        restore: SyncExtrasBackup.SourceScriptRestore?,
+    ): SourceScriptOutcome = withContext(Dispatchers.IO) {
+        if (restore == null || restore.files.isEmpty()) return@withContext SourceScriptOutcome(0, 0)
+        val metaByFile = restore.metas.associateBy { it.fileName }
+        val installedNames = mutableListOf<String>()
+        var skipped = 0
+        for (file in restore.files) {
+            val meta = metaByFile[file.fileName]
+            val ok = runCatching {
+                sourceManager.installJsSource(file.content, file.fileName, meta?.name)
+            }.onFailure { Log.w(tag, "安装源脚本 ${file.fileName} 失败，跳过", it) }
+                .getOrNull()?.isSuccess == true
+            if (!ok) {
+                skipped++
+                continue
+            }
+            // 空 data 的行也要恢复这两枚状态位：它们也是用户的状态。
+            if (meta != null) {
+                sourceManager.setSourceEnabled(file.fileName, meta.enabled)
+                sourceManager.setSourcePinned(file.fileName, meta.pinned)
+            }
+            installedNames += file.fileName
+        }
+        // 顺序按归档那份 meta 排，本机独有的源自然接在后面（与收藏夹恢复同一口径）。
+        val current = sourceManager.installedMetaSnapshot().map { it.fileName }.toMutableList()
+        restore.metas.map { it.fileName }.filter { it in installedNames }
+            .forEachIndexed { target, name ->
+                val from = current.indexOf(name)
+                if (from >= 0 && from != target) {
+                    sourceManager.moveSource(from, target)
+                    current.removeAt(from)
+                    current.add(target, name)
+                }
+            }
+        SourceScriptOutcome(installedNames.size, skipped)
+    }
+
+    /**
+     * 恢复主偏好表。写盘即完成，但 StateFlow 镜像是单例构造时读的：
+     * **要重启应用才生效**，这一点由结果文案告诉用户，不假装"即时生效"。
+     */
+    private fun restorePreferences(values: Map<String, Any>?): Int {
+        if (values == null) return 0
+        AndroidKeyValueStore(context, PreferenceKeys.PREFS_NAME).putAll(values)
+        return values.size
+    }
+
+    /** 恢复全局 Cookie 罐，并让长命的 jar 重新读盘，否则请求仍是匿名。 */
+    private fun restoreCookies(values: Map<String, String>?): Int {
+        if (values == null) return 0
+        AndroidKeyValueStore(context, PreferenceKeys.PREFS_COOKIES).putAll(values)
+        VeneraNetworkClient.getInstance(context).cookieJar.reloadFromPrefs()
+        return values.size
+    }
 
     /**
      * 建收藏夹 + 恢复顺序 + 恢复网络夹绑定。返回恢复到的收藏夹数量。

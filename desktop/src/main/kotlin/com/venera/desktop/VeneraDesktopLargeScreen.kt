@@ -1003,6 +1003,14 @@ fun VeneraDesktopLargeScreen(
                     // 「下载与本地」格由 DesktopRoute.Files（合并页）承载：侧栏点下那一下
                     // 已被 onTabSelected 特判改写路由，这里的 when 落不到 DOWNLOADS。
                     VeneraNavTab.DOWNLOADS -> {}
+                    // 云同步记录是 Android 侧的能力（SharedPreferences 流水 + WebDAV 客户端）。
+                    // 桌面端没有那一套存储，如实说清楚，不拿别的屏冒充（见本文件上方那条纪律）。
+                    VeneraNavTab.CLOUD_SYNC -> Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("云同步记录仅在 Android 端可用")
+                    }
                     VeneraNavTab.SEARCH -> {
                         // 探索并入搜索分段（2026-11-03，与安卓同一形态）：拨到「探索」时
                         // 渲染探索 pane；取数键与门见上方 LaunchedEffect(desktopExploreSegment)。

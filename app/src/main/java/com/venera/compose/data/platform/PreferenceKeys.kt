@@ -66,6 +66,9 @@ object PreferenceKeys {
     /** WebDAV 配置（`sync/WebDavSyncManager`）。 */
     const val PREFS_WEBDAV = "venera_webdav_prefs"
 
+    /** WebDAV 上传/下载流水（`sync/WebDavSyncRecordStore`），与配置分文件避免互相重写。 */
+    const val PREFS_WEBDAV_SYNC_RECORDS = "venera_webdav_sync_records"
+
     /** 拷贝漫画源自己的设置（`source/copymanga/CopyMangaSource`）。 */
     const val PREFS_COPY_MANGA = "venera_source_copy_manga"
 

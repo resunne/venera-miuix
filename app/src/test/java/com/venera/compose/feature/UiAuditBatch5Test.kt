@@ -45,8 +45,8 @@ class UiAuditBatch5Test {
     fun `大图页有可见的返回`() {
         val post = code("com/venera/compose/gallery/ui", "GalleryPostScreen.kt")
         assertTrue(
-            "左上角那枚返回不摆了（退出只剩手势，屏上没有任何说法）",
-            post.any { it.contains("GalleryViewerBackButton(onBack = onBack)") },
+            "左下角那枚返回不摆了（退出只剩手势，屏上没有任何说法）",
+            post.any { it.contains("GalleryViewerBackButton(onBack = onBack, size = buttonSize, iconSize = iconSize)") },
         )
         val back = post.subList(
             post.indexOfFirst { it.startsWith("private fun GalleryViewerBackButton(") }.coerceAtLeast(0),

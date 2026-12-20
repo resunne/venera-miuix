@@ -99,6 +99,10 @@ class ForeignArchiveImport private constructor(private val context: Context) {
             // 形状对不上、也不该跨应用搬凭据（见本文件头部第 2 条），如实报 0 与 0。
             sourceAccountCount = 0,
             sourceAccountSkipped = 0,
+            preferenceCount = 0,
+            cookieHostCount = 0,
+            sourceScriptCount = 0,
+            sourceScriptSkipped = 0,
         )
     }
 

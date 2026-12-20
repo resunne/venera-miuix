@@ -93,6 +93,15 @@ class GalleryForYouViewModel(application: Application) : AndroidViewModel(applic
     var appliedGeneration by mutableIntStateOf(0)
         internal set
 
+    /**
+     * 主墙离开时的懒列表位置与内容锚。与 VM 同寿命，切底部 Tab 不依赖导航 saveState 恢复。
+     * 锚变了代表已经换了一批，旧序号不能套到新内容上；−1 = 还没记过。
+     */
+    var wallDepthAnchor by mutableLongStateOf(-1L)
+        internal set
+    var wallDepthIndex by mutableIntStateOf(0)
+        internal set
+
     var seed by mutableLongStateOf(System.currentTimeMillis())
         internal set
 

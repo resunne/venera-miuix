@@ -3,6 +3,8 @@ package com.venera.compose.sync
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import com.venera.compose.gallery.data.GalleryFavoritesStore
+import com.venera.compose.gallery.data.getInstance
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -27,14 +29,69 @@ object BackupTransfers {
     /** 导出面板里的默认文件名（用户可改）。扩展名与 BackupManager 产物保持一致。 */
     fun suggestedFileName(): String = "venera_backup_${timestampFormat.format(Date())}.venera"
 
+    /** 画廊收藏单类别导出的默认文件名。写出去的就是归档里 `gallery_favorites.json` 那一栏的原样 JSON。 */
+    fun suggestedGalleryFavoritesFileName(): String =
+        "gallery_favorites_${timestampFormat.format(Date())}.json"
+
+    /**
+     * 把画廊收藏**单独**导出到用户选中的位置。
+     *
+     * 格式与全量归档里的 `gallery_favorites.json` 逐字一致（`GalleryBackupRows.encodeFavorites`），
+     * 所以从这条路上导出的文件与全量备份里那一栏可以互相倒腾，不需要再转一层格式。
+     * 走 ContentResolver 的输出流，不需要任何存储权限。
+     *
+     * @return 写出去的条数（空收藏也会写出 `[]`，如实报 0）。
+     */
+    suspend fun exportGalleryFavoritesTo(context: Context, dest: Uri): Result<Int> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val items = GalleryFavoritesStore.getInstance(context).favorites.value
+                val raw = GalleryBackupRows.encodeFavorites(items)
+                context.contentResolver.openOutputStream(dest).use { out ->
+                    requireNotNull(out) { "所选位置不可写" }
+                    out.write(raw.toByteArray(Charsets.UTF_8))
+                }
+                items.size
+            }
+        }
+
+    /** 单类别导入的结果：真正新增的条数，以及被跳过的条数（重复或无效）。 */
+    data class GalleryFavoritesImportResult(val added: Int, val skipped: Int)
+
+    /**
+     * 从本地 JSON 导入画廊收藏：**与本机合并、按 uid 去重**，不覆盖。
+     *
+     * 去重交给 [GalleryFavoritesStore.restore]：本机已有的那一条连 `saved_at` 都不动，
+     * 文件内部同 uid 的重复行也只留一条；站点键认不出 / id 为 0 的行在解码时就摘掉了。
+     * 这里只负责把字节读进来、解成行，不代它判"哪条算新收藏"。
+     */
+    suspend fun importGalleryFavoritesFrom(
+        context: Context,
+        src: Uri,
+    ): Result<GalleryFavoritesImportResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val raw = context.contentResolver.openInputStream(src).use { input ->
+                requireNotNull(input) { "读不到所选文件" }
+                input.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            }
+            val incoming = GalleryBackupRows.decodeFavorites(raw)
+            val added = GalleryFavoritesStore.getInstance(context).restore(incoming)
+            GalleryFavoritesImportResult(added = added, skipped = incoming.size - added)
+        }
+    }
+
     /** 备份包含九类成员（历史 / 漫画收藏与收藏夹 / 阅读统计 / 屏蔽规则 / 插图收藏 / 画廊关注与收藏 / 元信息），见 [BackupManager] 的表。 */
     suspend fun exportBackupTo(
         context: Context,
         dest: Uri,
         sourceAccountMode: SourceAccountMode = SourceAccountMode.NONE,
+        extras: BackupExtraOptions = BackupExtraOptions(),
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
-            val packed = BackupManager.getInstance(context).exportBackup(sourceAccountMode = sourceAccountMode).getOrThrow()
+            val packed = BackupManager.getInstance(context).exportBackup(
+                sourceAccountMode = sourceAccountMode,
+                extras = extras,
+            ).getOrThrow()
             try {
                 context.contentResolver.openOutputStream(dest).use { out ->
                     requireNotNull(out) { "所选位置不可写" }
@@ -118,6 +175,9 @@ object BackupTransfers {
             if (summary.sourceAccountCount > 0) add("漫画源账号 ${summary.sourceAccountCount} 个（本机已装该源才恢复）")
             if (summary.statsCount > 0) add("统计 ${summary.statsCount} 条")
             if (summary.guardRulesCount > 0) add("屏蔽规则 ${summary.guardRulesCount} 条")
+            if (summary.sourceScriptCount > 0) add("源脚本 ${summary.sourceScriptCount} 份")
+            if (summary.cookieHostCount > 0) add("全局 Cookie ${summary.cookieHostCount} 个域名桶")
+            if (summary.preferenceCount > 0) add("偏好设置 ${summary.preferenceCount} 项（重启后生效）")
         }
         return "$head：${parts.joinToString("，")}" + (summary.skippedNotice?.let { "。$it" } ?: "")
     }

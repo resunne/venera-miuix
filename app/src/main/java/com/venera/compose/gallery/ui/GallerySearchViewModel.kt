@@ -370,6 +370,9 @@ class GallerySearchViewModel(application: Application) : AndroidViewModel(applic
         currentScrollIndex = index
     }
 
+    /** 切主 Tab 重建组合后的落点；只读不清，与 [consumeScrollRestore] 的弹栈语义分开。 */
+    fun recordedScrollIndex(): Int = currentScrollIndex
+
     /** 取走并清空"这一轮该落在第几张"。 */
     fun consumeScrollRestore(): Int? = pendingScrollRestore.also { pendingScrollRestore = null }
 

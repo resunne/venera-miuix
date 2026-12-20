@@ -55,6 +55,16 @@ class AndroidKeyValueStore(context: Context, name: String) : KeyValueStore {
     override fun keys(): Set<String> = prefs.all.keys.toSet()
 
     /**
+     * 整表快照（含每个值的原始类型）。
+     *
+     * 只给整机备份那一类「我要把整个 prefs 文件搬走」的场景用：走 [keys] 再逐枚 getX
+     * 就得猜类型，而 `getInt` 撞上 Long 会抛、`getString` 撞上 Boolean 也会抛 ——
+     * 猜错一次就把整个备份做废。这里直接把 SharedPreferences 已经解析好的表交出去。
+     */
+    fun allValues(): Map<String, Any> =
+        prefs.all.mapNotNull { (key, value) -> value?.let { key to it } }.toMap()
+
+    /**
      * 变更监听原样透出。
      *
      * [KeyValueStore] 接口里没有回调成员（桌面侧的 JSON 实现每次从磁盘重读，本来就不需要通知），

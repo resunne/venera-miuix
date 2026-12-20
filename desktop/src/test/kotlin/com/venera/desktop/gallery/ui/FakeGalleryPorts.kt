@@ -99,6 +99,7 @@ private val UnscriptedPrefs = object : GalleryPreferences {
     override val galleryHideBottomBar: StateFlow<Boolean> get() = unscripted("galleryHideBottomBar")
     override val galleryWatercolorBeta: StateFlow<Boolean> get() = unscripted("galleryWatercolorBeta")
     override val galleryDownloadToast: StateFlow<Boolean> get() = unscripted("galleryDownloadToast")
+    override val galleryDownloadFailToast: StateFlow<Boolean> get() = unscripted("galleryDownloadFailToast")
     override val pixivPreviewQuality: StateFlow<PixivImageQuality> get() = unscripted("pixivPreviewQuality")
 }
 

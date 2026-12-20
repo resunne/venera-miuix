@@ -2,20 +2,27 @@ package com.venera.compose.gallery.ui
 
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Link
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -42,6 +49,7 @@ import com.venera.compose.gallery.data.GalleryImageLoader
 import com.venera.compose.gallery.data.GalleryPost
 import com.venera.compose.gallery.data.toPost
 import com.venera.compose.gallery.data.GalleryPorts
+import com.venera.compose.sync.BackupTransfers
 import com.venera.compose.ui.tokens.VeneraTokens
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Surface
@@ -49,6 +57,7 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.blur.LayerBackdrop
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import com.venera.compose.ui.tokens.LocalBottomBarClearance
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * 画廊收藏面板 —— 「收藏 → 图片收藏 → 画廊收藏」那一档。
@@ -64,16 +73,31 @@ import com.venera.compose.ui.tokens.LocalBottomBarClearance
  * ## 与本地漫画那面墙的区别（不是遗漏）
  *
  * - **不做多选搬运**：本地漫画那边有收藏夹、有移动/复制/导出，画廊这批是单层平铺；
- *   多选条上只摆这个面板自己有的真动作 —— 复制链接与移除。
+ *   多选条上只摆这个面板自己有的真动作 —— 下载、复制链接与移除。
  * - **不做比例回填**：两站的 JSON 直接带中间档宽高，摆放前就知道高度（见卡片注释）。
  * - **没有加载态**：收藏档是本地文件，[GalleryFavoritesStore] 在构造时同步读完，
  *   第一帧就有内容。摆一个转圈只会是"假装在加载"。
+ *
+ * ## 多选条的「下载」
+ *
+ * 点 = 普通下载（本机已有就直接交回旧落点，不重复下）；长按 = **重新下载**，
+ * 走 `force = true` 把下载队列的 COMPLETED 复用与存图台账的命中两道闸一起让开，
+ * 原图必重新取一遍。钮角上的循环箭头就是这一层手势的可见标识（符号比文字省地方，
+ * 也与全应用「重新下载」用的同一枚图标）。
+ * 收藏档里存的是作品级 `GalleryPost`（含原图地址），所以这一条不需要联网补详情就能入队。
  *
  * ## 移除的入口
  *
  * 长按卡片 → 确认弹层。**刻意不**在每张卡上挂一颗"取消收藏"的心：这一屏里每一张都已经
  * 是收藏，那个心不是开关而是删除钮，摆在卡上既抢画面又容易被误触。要取消收藏还有一条
  * 更自然的路：点开这张图，在底栏那颗心上再点一下。
+ *
+ * ## 单独导出 / 导入
+ *
+ * 计数行那三枚：导入、导出、清空。导出写的是全量归档里 `gallery_favorites.json` 那一栏的
+ * 原样 JSON，因此两份格式可以互通；导入**合并 + 按 uid 去重**，本机已有的连收藏时刻都不动。
+ * 多页作品在收藏里是一条作品（uid 不含页位），所以不会因导入多出几张卡。
+ * 这一行在空态与「全被挡下」时也保留：导入/导出不是多选态才有的动作，更不该在收藏为空时消失。
  */
 @Composable
 fun GalleryFavoritesBody(
@@ -110,6 +134,50 @@ fun GalleryFavoritesBody(
     /** 待确认的批量移除；false = 弹层未开。 */
     var removeConfirm by remember { mutableStateOf(false) }
     var clearConfirm by remember { mutableStateOf(false) }
+
+    // 单类别导出/导入。走系统文件选择器，不碰存储权限；两条链都收口在 BackupTransfers，
+    // 这里只负责把结果说成人话。
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            BackupTransfers.exportGalleryFavoritesTo(context, uri)
+                .onSuccess { count ->
+                    Toast.makeText(context, "已导出 $count 条画廊收藏", Toast.LENGTH_SHORT).show()
+                }
+                .onFailure { e ->
+                    android.util.Log.w("VeneraDebug", "gallery favorites export failed", e)
+                    Toast.makeText(
+                        context,
+                        "导出没成功 🥲 ${e.message ?: "换个位置再试一次"}",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+        }
+    }
+    val importLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            BackupTransfers.importGalleryFavoritesFrom(context, uri)
+                .onSuccess { result ->
+                    val message = when {
+                        result.added == 0 && result.skipped == 0 -> "这个文件里没有可导入的画廊收藏"
+                        result.added == 0 -> "没有新收藏，${result.skipped} 条重复或无效已跳过"
+                        result.skipped > 0 -> "已合并 ${result.added} 条，跳过 ${result.skipped} 条（重复或无效）"
+                        else -> "已合并 ${result.added} 条画廊收藏"
+                    }
+                    Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                }
+                .onFailure { e ->
+                    android.util.Log.w("VeneraDebug", "gallery favorites import failed", e)
+                    Toast.makeText(context, "导入没成功 🥲 确认选的是导出的收藏文件", Toast.LENGTH_LONG).show()
+                }
+        }
+    }
+
     // 系统返回先退多选，不要把整个收藏 tab 弹掉。
     BackHandler(enabled = multi.active) { multi.exit() }
 
@@ -129,6 +197,69 @@ fun GalleryFavoritesBody(
     // 墙上这一批的 uid 顺序，区间选要用它。
     val wallUids = remember(wall) { wall.cards.map { it.post.uid } }
 
+    /**
+     * 多选条「下载」那一枚的执行体；[force] = true 即长按的「重新下载」。
+     *
+     * 选中项按墙上的顺序入队，uid 天然唯一，不需要再去重。
+     * 收藏档里的 `GalleryPost` 带着原图地址（`toPost` 逐字段还原），所以这一条不必联网补详情。
+     *
+     * 一批的成败汇成一条吐司：逐张弹会把屏上糊一层相同的字；只弹"已提交"又不说哪张失败。
+     * 计数都在主线程上改，用 [AtomicInteger] 只为防住某个端口实现同步回调时提前弹最后那条。
+     */
+    fun downloadSelected(force: Boolean) {
+        val targets = wall.cards
+            .asSequence()
+            .map { it.post }
+            .filter { multi.contains(it.uid) }
+            .toList()
+        if (targets.isEmpty()) return
+        val queue = GalleryPorts.of(context).downloads
+        if (queue == null) {
+            Toast.makeText(context, "这个构建没有下载通道", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        var succeeded = 0
+        var failed = 0
+        var firstError: String? = null
+        val pending = AtomicInteger(targets.size)
+        fun settle() {
+            if (pending.decrementAndGet() != 0) return
+            val reason = firstError ?: "未知原因"
+            val message = when {
+                failed == 0 -> if (force) "已重新下载 $succeeded 张" else "已下载 $succeeded 张"
+                succeeded == 0 -> "下载没成功：$reason"
+                else -> "下载完成 $succeeded 张，$failed 张没成功：$reason"
+            }
+            Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+        }
+
+        targets.forEach { post ->
+            val submitted = runCatching {
+                queue.enqueue(post = post, force = force) { outcome ->
+                    outcome.fold(
+                        onSuccess = { succeeded++ },
+                        onFailure = { e ->
+                            failed++
+                            if (firstError == null) {
+                                firstError = e.message?.take(120)?.takeIf { it.isNotBlank() } ?: "未知原因"
+                            }
+                        },
+                    )
+                    settle()
+                }
+            }
+            if (submitted.isFailure) {
+                failed++
+                if (firstError == null) {
+                    firstError = submitted.exceptionOrNull()?.message?.take(120)?.takeIf { it.isNotBlank() }
+                        ?: "未知原因"
+                }
+                settle()
+            }
+        }
+    }
+
     LaunchedEffect(gridState) {
         snapshotFlow {
             gridState.firstVisibleItemIndex > 0 || gridState.firstVisibleItemScrollOffset > 0
@@ -141,28 +272,56 @@ fun GalleryFavoritesBody(
 
     Box(modifier = modifier.fillMaxSize()) {
         when {
-            favorites.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                VeneraEmptyView(
-                    title = "还没有收藏的画廊图片",
-                    message = "在画廊里点开一张图，底栏那颗心点一下就会收到这里",
-                    icon = Icons.Outlined.FavoriteBorder,
-                )
-            }
-
-            // 有收藏、却一张都摆不出来 = 全被「彻底隐藏」或用户规则收起了。
-            // 这里必须**如实说成因**，不能退回上面那个"还没有收藏"的空态 —— 用户明明攒了东西。
-            wall.cards.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                VeneraEmptyView(
-                    title = "收藏里的图都被挡下了",
-                    message = buildString {
-                        if (wall.hiddenByRating > 0) append(ratingHiddenFragment(wall.hiddenByRating))
-                        if (wall.blockedCount > 0) {
-                            if (length > 0) append("，")
-                            append("${wall.blockedCount} 张命中你的屏蔽规则")
-                        }
+            // 空态与「全被挡下」也保留计数行：导入/导出不能只在墙上有卡时才出现。
+            // 新机、清空之后正是最需要「导入」的时候，把入口跟着空态一起藏掉等于没有恢复的路。
+            favorites.isEmpty() || wall.cards.isEmpty() -> Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(
+                        start = tokens.spacing.screenHorizontal,
+                        end = tokens.spacing.screenHorizontal,
+                        top = topPadding,
+                    ),
+            ) {
+                FavoritesCountRow(
+                    count = favorites.size,
+                    hiddenCount = wall.hiddenByRating + wall.blockedCount,
+                    onClear = { clearConfirm = true },
+                    onExport = {
+                        exportLauncher.launch(BackupTransfers.suggestedGalleryFavoritesFileName())
                     },
-                    icon = Icons.Outlined.FavoriteBorder,
+                    onImport = {
+                        importLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                    },
                 )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (favorites.isEmpty()) {
+                        VeneraEmptyView(
+                            title = "还没有收藏的画廊图片",
+                            message = "在画廊里点开一张图，底栏那颗心点一下就会收到这里；已有导出的收藏文件也可以从上面导入",
+                            icon = Icons.Outlined.FavoriteBorder,
+                        )
+                    } else {
+                        // 有收藏、却一张都摆不出来 = 全被「彻底隐藏」或用户规则收起了。
+                        // 这里必须**如实说成因**，不能退回上面那个"还没有收藏"的空态 —— 用户明明攒了东西。
+                        VeneraEmptyView(
+                            title = "收藏里的图都被挡下了",
+                            message = buildString {
+                                if (wall.hiddenByRating > 0) append(ratingHiddenFragment(wall.hiddenByRating))
+                                if (wall.blockedCount > 0) {
+                                    if (length > 0) append("，")
+                                    append("${wall.blockedCount} 张命中你的屏蔽规则")
+                                }
+                            },
+                            icon = Icons.Outlined.FavoriteBorder,
+                        )
+                    }
+                }
             }
 
             else -> GalleryCardsGrid(
@@ -213,6 +372,12 @@ fun GalleryFavoritesBody(
                         count = favorites.size,
                         hiddenCount = wall.hiddenByRating + wall.blockedCount,
                         onClear = { clearConfirm = true },
+                        onExport = {
+                            exportLauncher.launch(BackupTransfers.suggestedGalleryFavoritesFileName())
+                        },
+                        onImport = {
+                            importLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                        },
                     )
                 },
             )
@@ -233,6 +398,16 @@ fun GalleryFavoritesBody(
                         bottom = tokens.spacing.space8 + LocalBottomBarClearance.current,
                     ),
             ) {
+                MultiSelectBarAction(
+                    icon = Icons.Outlined.Download,
+                    label = "下载",
+                    // 角上的循环箭头由 MultiSelectBarAction 画：有第二层手势就必须看得见。
+                    // 点 = 普通下载（已有就跳过）；长按 = force，连下两道"已下过"的判据都不看。
+                    onClick = { downloadSelected(force = false) },
+                    onLongClick = { downloadSelected(force = true) },
+                    longPressIcon = Icons.Outlined.Refresh,
+                    longPressIconDescription = "长按重新下载",
+                )
                 MultiSelectBarAction(
                     icon = Icons.Outlined.Link,
                     label = "复制链接",
@@ -309,13 +484,25 @@ fun GalleryFavoritesBody(
 }
 
 /**
- * 列表头顶那一行：**共有多少张**（以及被挡下多少）+ 清空。
+ * 列表头顶那一行：**共有多少张**（以及被挡下多少）+ 导入 / 导出 / 清空。
  *
  * 报出"被挡下多少"不是装饰：收藏是用户自己攒的东西，回来一看少了十几张却没有任何说明，
  * 只会让人以为收藏丢了。数字来自 [buildGalleryWall] 的两个成因统计。
+ *
+ * 这一行**不是多选态专属**：非多选时也在（有墙时作为网格首项、空态/全被挡下时挂在空态上方）。
+ * 没有收藏时导出/清空置灰，导入保持可用 —— 空收藏正是最需要导入的时候。
+ *
+ * 三枚按钮都做成同一种小胶囊：导入/导出是普通动作走主色，清空沿用原来的中性色 ——
+ * 它仍旧是这里唯一的破坏性动作。
  */
 @Composable
-private fun FavoritesCountRow(count: Int, hiddenCount: Int, onClear: () -> Unit) {
+private fun FavoritesCountRow(
+    count: Int,
+    hiddenCount: Int,
+    onClear: () -> Unit,
+    onExport: () -> Unit,
+    onImport: () -> Unit,
+) {
     val tokens = VeneraTokens
     Row(
         modifier = Modifier
@@ -328,23 +515,55 @@ private fun FavoritesCountRow(count: Int, hiddenCount: Int, onClear: () -> Unit)
             text = if (hiddenCount > 0) "共 $count 张 · 已挡下 $hiddenCount 张" else "共 $count 张",
             fontSize = tokens.type.caption,
             color = tokens.color.textSecondary,
+            modifier = Modifier.weight(1f, fill = false),
         )
-        // 用 surfaceContainerHigh 而不是 primaryContainer：清空是破坏性动作，
-        // 主色容器是"主行动"的色，摆在那儿会读成"点我"。
-        Surface(
-            shape = RoundedCornerShape(tokens.shape.large),
-            color = tokens.color.surfaceContainerHigh,
-            modifier = Modifier.clickable(onClick = onClear),
-        ) {
-            Text(
-                text = "清空",
-                fontSize = tokens.type.caption,
-                color = tokens.color.textSecondary,
-                modifier = Modifier.padding(
-                    horizontal = tokens.spacing.chipHorizontalPadding,
-                    vertical = tokens.spacing.chipVerticalPadding,
-                ),
+        Spacer(modifier = Modifier.width(tokens.spacing.space2))
+        Row(horizontalArrangement = Arrangement.spacedBy(tokens.spacing.space2)) {
+            CountRowAction(label = "导入", destructive = false, onClick = onImport)
+            // 没有收藏时导出/清空没有意义：留着按钮但置灰，不藏起来 ——
+            // 三枚按钮的位置恒定，用户不用在两个状态之间重新找。
+            CountRowAction(
+                label = "导出",
+                destructive = false,
+                enabled = count > 0,
+                onClick = onExport,
+            )
+            CountRowAction(
+                label = "清空",
+                destructive = true,
+                enabled = count > 0,
+                onClick = onClear,
             )
         }
+    }
+}
+
+/** 计数行上的一枚小胶囊。清空用中性色，与 full backup 里那颗破坏性动作的口径一致。 */
+@Composable
+private fun CountRowAction(
+    label: String,
+    destructive: Boolean,
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+) {
+    val tokens = VeneraTokens
+    Surface(
+        shape = RoundedCornerShape(tokens.shape.large),
+        color = tokens.color.surfaceContainerHigh.copy(alpha = if (enabled) 1f else 0.5f),
+        modifier = Modifier.clickable(enabled = enabled, onClick = onClick),
+    ) {
+        Text(
+            text = label,
+            fontSize = tokens.type.caption,
+            color = when {
+                !enabled -> tokens.color.textDisabled
+                destructive -> tokens.color.textSecondary
+                else -> tokens.color.primary
+            },
+            modifier = Modifier.padding(
+                horizontal = tokens.spacing.chipHorizontalPadding,
+                vertical = tokens.spacing.chipVerticalPadding,
+            ),
+        )
     }
 }

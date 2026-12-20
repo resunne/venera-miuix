@@ -7,12 +7,19 @@ import okhttp3.Credentials
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import okio.Buffer
+import okio.BufferedSink
+import okio.ForwardingSink
+import okio.buffer
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
 import java.io.File
 import java.io.FileOutputStream
+import java.io.FilterInputStream
+import java.io.InputStream
 import java.io.StringReader
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -152,14 +159,22 @@ class WebDavClient(private val config: WebDavConfig) {
     /**
      * 上传备份文件
      */
-    suspend fun uploadFile(fileName: String, file: File): Result<Unit> = withContext(Dispatchers.IO) {
+    suspend fun uploadFile(
+        fileName: String,
+        file: File,
+        onProgress: ((transferred: Long, total: Long) -> Unit)? = null,
+    ): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             ensureRemoteDirectory()
             val targetUrl = "${getRemoteDirUrl()}$fileName"
+            val requestBody = ProgressRequestBody(
+                file.asRequestBody("application/zip".toMediaType()),
+                onProgress,
+            )
             val request = Request.Builder()
                 .url(targetUrl)
                 .header("Authorization", credentials)
-                .put(file.asRequestBody("application/zip".toMediaType()))
+                .put(requestBody)
                 .build()
 
             client.newCall(request).execute().use { response ->
@@ -178,7 +193,11 @@ class WebDavClient(private val config: WebDavConfig) {
     /**
      * 下载指定的备份文件
      */
-    suspend fun downloadFile(fileName: String, destinationFile: File): Result<File> = withContext(Dispatchers.IO) {
+    suspend fun downloadFile(
+        fileName: String,
+        destinationFile: File,
+        onProgress: ((transferred: Long, total: Long) -> Unit)? = null,
+    ): Result<File> = withContext(Dispatchers.IO) {
         try {
             val targetUrl = "${getRemoteDirUrl()}$fileName"
             val request = Request.Builder()
@@ -193,7 +212,8 @@ class WebDavClient(private val config: WebDavConfig) {
                 }
                 val body = response.body ?: return@withContext Result.failure(Exception("空响应体"))
                 if (destinationFile.exists()) destinationFile.delete()
-                body.byteStream().use { input ->
+                val total = body.contentLength().takeIf { it > 0L } ?: 0L
+                ProgressInputStream(body.byteStream(), total, onProgress).use { input ->
                     FileOutputStream(destinationFile).use { output ->
                         input.copyTo(output)
                     }
@@ -296,5 +316,72 @@ class WebDavClient(private val config: WebDavConfig) {
             Log.w(tag, "XML parsing error", e)
         }
         return items
+    }
+
+    /**
+     * 上传进度：OkHttp 真正把字节写进 socket 时才回调，不是"文件读完了就算传完"。
+     * 每 64 KB 报一次，避免大包把 StateFlow 刷爆。
+     */
+    internal class ProgressRequestBody(
+        private val delegate: RequestBody,
+        private val onProgress: ((Long, Long) -> Unit)?,
+    ) : RequestBody() {
+        override fun contentType() = delegate.contentType()
+        override fun contentLength(): Long = delegate.contentLength()
+
+        override fun writeTo(sink: BufferedSink) {
+            if (onProgress == null) {
+                delegate.writeTo(sink)
+                return
+            }
+            val total = contentLength()
+            var transferred = 0L
+            var lastReport = 0L
+            val counting = object : ForwardingSink(sink) {
+                override fun write(source: Buffer, byteCount: Long) {
+                    super.write(source, byteCount)
+                    transferred += byteCount
+                    if (transferred - lastReport >= PROGRESS_CHUNK || transferred >= total) {
+                        lastReport = transferred
+                        onProgress(transferred, total)
+                    }
+                }
+            }
+            val buffered = counting.buffer()
+            delegate.writeTo(buffered)
+            // 收尾必须 flush 自己这一层：OkHttp 只会 flush 它交给我们的 sink，
+            // 不冲这一下，文件尾部不足一个缓冲块的那些字节就发不出去，
+            // 而 Content-Length 还是完整长度 —— 服务器/客户端都会判这次 PUT 失败。
+            // 回归用例见 WebDavUploadProgressTest（去掉这行两条用例都红）。
+            buffered.flush()
+        }
+    }
+
+    /** 下载进度：按实际读到的字节数报，服务器没给 Content-Length 时 total 为 0。 */
+    private class ProgressInputStream(
+        source: InputStream,
+        private val total: Long,
+        private val onProgress: ((Long, Long) -> Unit)?,
+    ) : FilterInputStream(source) {
+        private var transferred = 0L
+        private var lastReport = 0L
+
+        private fun report(delta: Long) {
+            if (onProgress == null || delta <= 0L) return
+            transferred += delta
+            if (transferred - lastReport >= PROGRESS_CHUNK || (total > 0L && transferred >= total)) {
+                lastReport = transferred
+                onProgress(transferred, total)
+            }
+        }
+
+        override fun read(): Int = super.read().also { if (it >= 0) report(1L) }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int =
+            super.read(b, off, len).also { if (it > 0) report(it.toLong()) }
+    }
+
+    private companion object {
+        const val PROGRESS_CHUNK = 64L * 1024L
     }
 }

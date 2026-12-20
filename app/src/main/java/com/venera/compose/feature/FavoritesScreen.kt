@@ -10,6 +10,7 @@ package com.venera.compose.feature
 import com.venera.compose.components.searchVisibleTags
 import com.venera.compose.components.LocalWindowWidthDp
 import android.app.Activity
+import android.widget.Toast
 import com.venera.compose.feature.favoriteimages.FavoriteImageItem
 import com.venera.compose.gallery.ui.GalleryFavoritesBody
 import com.venera.compose.openGalleryPost
@@ -102,11 +103,16 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Collections
+import androidx.compose.material.icons.outlined.CollectionsBookmark
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DriveFileMove
+import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.StarBorder
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -183,15 +189,10 @@ fun SharedTransitionScope.AndroidFavoritesScreen(
     var showMenu by remember { mutableStateOf(false) }
     var dialog by remember { mutableStateOf<FolderDialog?>(null) }
     var searchMode by remember { mutableStateOf(false) }
-    // 默认落在「更新」：追更是用户打开收藏页的第一诉求（今天有没有新章），
-    // 书架/网络/图片是「翻存货」的第二诉求。**必须 rememberSaveable**：
-    // 从详情页返回时导航条目是重建的，普通 remember 会把它重置。
-    var mode by rememberSaveable { mutableStateOf(FavoritesMode.Updates) }
-    // 「图片收藏」那一档内部的两块：**漫画**（阅读器里收入的单页插图）/ **画廊**（图站收藏）。
-    // 放在这里而不是顶栏里：顶栏那三枚是"页面级目的地"，这两枚是同一块面板内部的视图切换，
-    // 层级不同就该在不同的位置上（见 ImageFavoritesPanel）。
-    var imageSection by rememberSaveable { mutableStateOf(ImageSection.Comics) }
-    // 四块面板现在是一个 pager 的四页：本页的横滑只切「更新 / 书架 / 网络 / 图片」这四段
+    // 默认落在「画廊收藏」：收藏页打开后优先展示用户保存的画廊图片。
+    // **必须 rememberSaveable**：从详情页返回时导航条目是重建的，普通 remember 会把它重置。
+    var mode by rememberSaveable { mutableStateOf(FavoritesMode.GalleryImages) }
+    // 五块面板现在是一个 pager 的五页：漫画图片收藏和画廊收藏与其它收藏目的地同级。
     // 跟手位移、过阈值提交、不到阈值弹簧回弹，全是 pager 自带的行为。
     val pagerState = rememberPagerState(
         initialPage = favoritesModes.indexOf(mode),
@@ -207,8 +208,10 @@ fun SharedTransitionScope.AndroidFavoritesScreen(
     // 反推那版与「settledPage → mode」的写回构成回路：动画刚起步时 settledPage 还没落，
     // 状态一被写回就把 animateScrollToPage 的协程取消掉，于是必须再点一次才会真的翻页。
     val pagerScope = rememberCoroutineScope()
+    val context = LocalContext.current
     fun selectMode(target: FavoritesMode) {
         mode = target
+        Toast.makeText(context, target.label, Toast.LENGTH_SHORT).show()
         pagerScope.launch {
             pagerState.animateScrollToPage(
                 page = favoritesModes.indexOf(target),
@@ -248,9 +251,7 @@ fun SharedTransitionScope.AndroidFavoritesScreen(
         derivedStateOf { topBarBehavior.state.collapsedFraction * 3f >= 1f }
     }
     /**
-     * 「图片收藏」那一屏的顶栏比另外两屏**多一条常驻分段器**（漫画收藏 / 画廊收藏）。
-     * 它挂在 `bottomContent` 里且**不跟折叠收起**（收掉就没法切另一面墙），所以这一屏的让位
-     * 要在通用地板上再加一行分段器的高度。
+     * 图片收藏已拆为两个一级分页，因此顶栏只保留统一的五项分页器。
      *
      * 让位是**常量**、并且交给网格的 `contentPadding`（不是把整面墙往下顶）：折叠时顶栏从
      * 682px 收到 426px，而墙的视口始终满屏，卡片只跟着手指走 —— 与另外两屏同一套契约。
@@ -258,7 +259,6 @@ fun SharedTransitionScope.AndroidFavoritesScreen(
      * 玻璃在顶栏底边留一条横贯全屏的硬边，分段器孤零零坐在硬边之外的裸背景上；
      * 且视口高度跟着顶栏变，折叠那 98px 行程里内容额外多走 256px。归进 chrome 一起解决。
      */
-    val imagesTopPadding = topPadding + segmentedRowHeight
     // 当前面板的列表滚动状态（由子面板上抛）：是否已下滑、以及回到顶部的动作。
     // 用回调而非持有 ListState，避免 LazyListState / LazyGridState 两种类型互相污染。
     // **按页各存一份**：三块面板现在同时活在 pager 里，共用一格会被相邻页的
@@ -316,9 +316,20 @@ fun SharedTransitionScope.AndroidFavoritesScreen(
                         onScrollStateChange = reportScroll,
                     )
 
-                    FavoritesMode.Images -> ImageFavoritesPanel(
-                        topPadding = imagesTopPadding,
-                        section = imageSection,
+                    FavoritesMode.ComicImages -> ImageFavoritesPanel(
+                        topPadding = topPadding,
+                        section = ImageSection.Comics,
+                        scrollConnection = topBarBehavior.nestedScrollConnection,
+                        backdrop = backdrop,
+                        onPreviewImage = onPreviewFavoriteImage,
+                        onOpenComicDetail = { item -> onSelect(item.toComicItem()) },
+                        onReadFromPage = onReadFavoriteImage,
+                        onScrollStateChange = reportScroll,
+                    )
+
+                    FavoritesMode.GalleryImages -> ImageFavoritesPanel(
+                        topPadding = topPadding,
+                        section = ImageSection.Gallery,
                         scrollConnection = topBarBehavior.nestedScrollConnection,
                         backdrop = backdrop,
                         onPreviewImage = onPreviewFavoriteImage,
@@ -368,9 +379,9 @@ fun SharedTransitionScope.AndroidFavoritesScreen(
                     }
                 // 布局切换钮收进顶栏 actions：跟随大标题折叠与毛玻璃、常驻右上角
                 // （用户拍板「跟随顶栏在右上角」，不再悬浮于折叠顶栏下缘）。
-                // 图片收藏段是固定两列瀑布流，单双列切换对它无意义 —— 不摆假开关。
+                // 两个图片收藏段都是固定两列瀑布流，单双列切换对它们无意义 —— 不摆假开关。
                 // 更新段是追更条目的固定清单（封面 54×72 + 标题 + 时间），也不吃单双列。
-                if (mode != FavoritesMode.Images && mode != FavoritesMode.Updates) {
+                if (mode != FavoritesMode.ComicImages && mode != FavoritesMode.GalleryImages && mode != FavoritesMode.Updates) {
                     ComicLayoutToggleButton(
                         displayMode = displayMode.value,
                         onToggle = { displayMode.value = it },
@@ -392,28 +403,6 @@ fun SharedTransitionScope.AndroidFavoritesScreen(
                             mode = mode,
                             updateBadge = followVm.badgeCount,
                             onModeChange = { selectMode(it) },
-                        )
-                    }
-                    // 「漫画收藏 / 画廊收藏」这一条**常驻**，而且必须挂在 chrome 里。
-                    // 它是这一屏的控制器，顶栏折叠后仍要能切墙，所以不能跟上面那条一起收起；
-                    // 让位写常量 → 玻璃底边与药丸之间多一条空带；让位改成逐帧量顶栏高度 →
-                    // 空带归零，但玻璃在底边留一条横贯全屏的硬边，药丸孤零零坐在硬边之外的裸背景上。
-                    // 挂进 bottomContent 之后它就是顶栏的一部分：跟着走、被同一块玻璃罩住，
-                    // 两种毛病同时不可能发生，也不需要任何测量。
-                    //
-                    // 门控用 `mode`（横滑**停稳**才落）而不是 `currentPage`（过半就翻）：
-                    // 后者会在拖动中途把这一条抽掉，顶栏当场跳一下。
-                    // 外面照上面那条同款 AnimatedVisibility 包一层，切页时它是收/长出来的，不是消失的。
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = mode == FavoritesMode.Images,
-                        enter = androidx.compose.animation.fadeIn() +
-                            androidx.compose.animation.expandVertically(),
-                        exit = androidx.compose.animation.fadeOut() +
-                            androidx.compose.animation.shrinkVertically(),
-                    ) {
-                        ImageSectionToggle(
-                            section = imageSection,
-                            onSectionChange = { imageSection = it },
                         )
                     }
                     if (mode == FavoritesMode.Local && selection.active) {
@@ -570,8 +559,14 @@ fun SharedTransitionScope.AndroidFavoritesScreen(
     }
 }
 
-/** 收藏页模式：更新（追更）/ 书架（本地数据库）/ 网络收藏（各漫画源账号）/ 图片收藏（单页插图）。 */
-private enum class FavoritesMode { Updates, Local, Network, Images }
+/** 收藏页模式：更新 / 本地收藏 / 网络 / 画廊收藏 / 漫画图片收藏。 */
+private enum class FavoritesMode(val label: String) {
+    Updates("更新"),
+    Local("本地收藏"),
+    Network("网络"),
+    GalleryImages("画廊收藏"),
+    ComicImages("漫画图片收藏"),
+}
 
 /**
  *
@@ -584,16 +579,11 @@ private enum class FavoritesMode { Updates, Local, Network, Images }
  */
 private enum class ImageSection { Comics, Gallery }
 
-private val imageSectionEntries = listOf("漫画收藏", "画廊收藏")
-
-/** 手机档二级分段**单段**占屏宽的比例：比一级那三枚（0.25）再收一档，一眼看出是从属关系。 */
-private const val subSegmentedCellWidthFraction = 0.22f
-
 /**
  * 图片收藏面板的宿主：只做两件事 —— 选哪面墙、把顶栏让位交给墙自己的 `contentPadding`。
  *
- * 二级分段器（漫画收藏 / 画廊收藏）**不在这一层**，它在收藏页顶栏的 `bottomContent` 里，
- * 理由与"为什么不能留在内容里"都写在那一处。因此这里既没有静态 `padding(top=)`，
+ * 漫画图片收藏与画廊收藏已提升为一级分页，因此这里直接渲染所选墙，
+ * 不再额外放置图片二级分段器或静态 `padding(top=)`，
  * 也没有 `weight(1f)` 那种会被顶栏高度推着变的视口：两面墙都是**满屏视口 + contentPadding 让位**，
  * 与「网络收藏」「本地收藏」完全同一套契约 —— 顶栏折叠时视口不动，卡片只跟着手指走。
  *
@@ -637,31 +627,6 @@ private fun ImageFavoritesPanel(
 }
 
 @Composable
-private fun ImageSectionToggle(
-    section: ImageSection,
-    onSectionChange: (ImageSection) -> Unit,
-) {
-    val modes = remember { ImageSection.entries.toList() }
-    val wide = isWideScreen(LocalWindowWidthDp)
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = VeneraTokens.spacing.space3),
-        contentAlignment = Alignment.Center,
-    ) {
-        VeneraSegmentedButton(
-            options = remember { imageSectionEntries },
-            selectedIndex = modes.indexOf(section),
-            onSelect = { onSectionChange(modes[it]) },
-            // 这一排住在收藏页顶栏那层玻璃上（不是实色卡）⇒ 半透明无描边那一档，逐字维持原样。
-            backdrop = SegmentedBackdrop.Glass,
-            modifier = if (wide) Modifier.fillMaxWidth()
-            else Modifier.fillMaxWidth(subSegmentedCellWidthFraction * modes.size),
-        )
-    }
-}
-
-@Composable
 private fun FavoritesModeToggle(
     mode: FavoritesMode,
     updateBadge: Int,
@@ -670,7 +635,7 @@ private fun FavoritesModeToggle(
     // 分段控制器：每颗选项自持一颗药丸（选中 = 实心主题色，未选中 = 半透明底），没有外框。
     val modes = remember { favoritesModes }
     val wide = isWideScreen(LocalWindowWidthDp)
-    // 角标只挂在第一段（更新）上：其余三段没有"几件新鲜事"的概念。
+    // 角标只挂在第一段（更新）上：其余段没有"几件新鲜事"的概念。
     // 数字超过 99 收成 99+，否则 16dp 圆里会挤成 8pt 的两行。
     val badgeText = if (updateBadge > 0) (if (updateBadge > 99) "99+" else updateBadge.toString()) else null
     val badges = remember(badgeText) {
@@ -684,33 +649,48 @@ private fun FavoritesModeToggle(
     ) {
         VeneraSegmentedButton(
             options = remember { favoritesModeEntries },
+            icons = remember { favoritesModeIcons },
+            showLabels = false,
             selectedIndex = modes.indexOf(mode),
             onSelect = { onModeChange(modes[it]) },
             // 同上：这一排也在玻璃顶栏上，未选档维持半透明无描边。
             backdrop = SegmentedBackdrop.Glass,
             badges = badges,
-            // 手机档宽度按「每一段占屏宽 22%」推导：四段 ×22% = 88%，两侧各留 6% 呼吸。
-            // 段数从三段变四段后不能还是 25%（4×25% = 100% 会贴到屏幕两边、没有留白，
-            // 且每段变窄后两字标签 + 角标会互相挤）。
+             // 手机档五段使用 90% 屏宽，两侧保留呼吸空间；文字隐藏后图标仍有充足点击区域。
             modifier = if (wide) Modifier.fillMaxWidth()
             else Modifier.fillMaxWidth(segmentedCellWidthFraction * modes.size),
         )
     }
 }
 
-/** 手机档分段控制器**单段**占屏宽的比例；4 段 × 0.22 = 0.88，两侧各留 6%。 */
-private const val segmentedCellWidthFraction = 0.22f
+/** 手机档分段控制器**单段**占屏宽的比例；5 段 × 0.18 = 0.90，两侧各留 5%。 */
+private const val segmentedCellWidthFraction = 0.18f
 
-/** 模式顺序即分段器段序：更新第一、书架第二、网络第三、图片第四（与 UI 稿一致）。与标签列表严格同序。 */
+/** 模式顺序即分段器段序，与标签和图标列表严格同序。 */
 private val favoritesModes =
-    listOf(FavoritesMode.Updates, FavoritesMode.Local, FavoritesMode.Network, FavoritesMode.Images)
+    listOf(
+        FavoritesMode.Updates,
+        FavoritesMode.Local,
+        FavoritesMode.Network,
+        FavoritesMode.GalleryImages,
+        FavoritesMode.ComicImages,
+    )
 
-/** 段标签。四段要挤进 88% 屏宽：首末两枚两字，中间两枚按真实名字标（「本地收藏」→ 与数据同名的叫法）。 */
+/** 段标签保留给无障碍与 Toast，界面上用下方图标显示。 */
 val favoritesModeEntries = listOf(
     "更新",
     "本地收藏",
     "网络",
-    "图片"
+    "画廊收藏",
+    "漫画图片收藏",
+)
+
+private val favoritesModeIcons = listOf(
+    Icons.Outlined.Refresh,
+    Icons.Outlined.CollectionsBookmark,
+    Icons.Outlined.Public,
+    Icons.Outlined.PhotoLibrary,
+    Icons.Outlined.Collections,
 )
 
 

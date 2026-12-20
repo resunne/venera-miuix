@@ -24,6 +24,30 @@ object GalleryVolumeKeys {
     }
 }
 
+/**
+ * 大图页**上滑 = 收藏并下载**的手势判据。
+ *
+ * 与竖向下滑关闭共用一条轴，所以判据必须把两者分开：只认向上、且竖向占主导的一划。
+ * 放大态还要再看一眼 telephoto 的平移余量 —— 图还能往上挪时，那一划属于"看细节"，
+ * 只有贴到上边界才认成手势（与横向贴边翻页同一条道理）。
+ */
+object GalleryFavoriteSwipe {
+    fun shouldTrigger(
+        dx: Float,
+        dy: Float,
+        /** 触发所需的向上位移（px）；比 touchSlop 大，避免点图时误触发下载。 */
+        minDistancePx: Float,
+        zoomed: Boolean,
+        /** 放大态内容还能不能继续往上平移。未量出尺寸时传 true（先让给平移）。 */
+        canPanUp: Boolean,
+    ): Boolean {
+        if (dy > -minDistancePx) return false
+        if (abs(dy) <= abs(dx)) return false
+        if (zoomed && canPanUp) return false
+        return true
+    }
+}
+
 /** 大图页自动连播：该不该走下一张。 */
 object GalleryAutoPlay {
     fun shouldAdvance(

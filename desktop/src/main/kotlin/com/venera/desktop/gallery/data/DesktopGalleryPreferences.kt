@@ -185,6 +185,9 @@ class DesktopGalleryPreferences(paths: PathProvider) : GalleryPreferences {
      */
     override val galleryDownloadToast: StateFlow<Boolean> = ALWAYS_FALSE
 
+    /** 同 `galleryDownloadToast`：桌面不编大图页、没有系统 Toast，失败提示这枚也恒关。 */
+    override val galleryDownloadFailToast: StateFlow<Boolean> = ALWAYS_FALSE
+
     override val pixivPreviewQuality: StateFlow<PixivImageQuality> =
         MutableStateFlow(PixivImageQuality.MEDIUM).asStateFlow()
 

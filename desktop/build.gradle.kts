@@ -258,6 +258,10 @@ kotlin.sourceSets["main"].kotlin {
         "**/SourceSectionScreen.kt",
         "**/StatsScreen.kt",
         "**/SyncBackupScreen.kt",
+        // 云同步两屏与 SyncBackupScreen 同一族：Toast + WebDAV 客户端 + SharedPreferences 流水，
+        // 桌面侧没有那套 Android 存储与网盘同步面，按文件名点名摘除。
+        "**/CloudSyncRecordsScreen.kt",
+        "**/CloudDataScreen.kt",
         "**/UnifiedExploreScreen.kt",
         "**/UpdateCheckUi.kt",
         "**/VeneraTheme.kt",

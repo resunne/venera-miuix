@@ -51,11 +51,11 @@ class DesktopGallerySettingsSpecTest {
         assertFalse("对照组失效：不存在的键名也被 contains 命中了", prefsFile.contains("\"pref_gallery_no_such_key\""))
     }
 
-    /** ② 屏上点名的缺席档正好 4 枚（批 61 起：backdrop 有了消费点，搬进能改那一区；批 108 起「画成水彩」补点名的一枚；本批补「下载完成提示」），且每枚都是 `GalleryPreferences` 上真有的成员。 */
+    /** ② 屏上点名的缺席档正好 5 枚（批 61 起：backdrop 有了消费点，搬进能改那一区；批 108 起「画成水彩」补点名的一枚；本批补「下载完成提示」与「下载失败提示」），且每枚都是 `GalleryPreferences` 上真有的成员。 */
     @Test
-    fun 屏上点名的四枚缺席档逐枚回核接口() {
+    fun 屏上点名的五枚缺席档逐枚回核接口() {
         val absent = DesktopGallerySettingsSpec.notOnScreen
-        assertEquals("该点名的缺席档数目变了（现在是 ${absent.joinToString { it.pref }}）", 4, absent.size)
+        assertEquals("该点名的缺席档数目变了（现在是 ${absent.joinToString { it.pref }}）", 5, absent.size)
         val iface = DesktopSourceTree.codeText(
             DesktopSourceTree.androidSource("gallery/data/GalleryPorts.kt"),
         )
@@ -67,21 +67,21 @@ class DesktopGallerySettingsSpecTest {
         assertTrue("对照组失效：没读到接口本体", iface.contains("interface GalleryPreferences"))
     }
 
-    /** ③ 那条加法：8 + 4 + 2 = 14，一枚不多一枚不少，且不重叠。 */
+    /** ③ 那条加法：8 + 5 + 2 = 15，一枚不多一枚不少，且不重叠。 */
     @Test
-    fun 十四枚偏好每一枚都有下落() {
+    fun 十五枚偏好每一枚都有下落() {
         val editable = DesktopGallerySettingsSpec.editable.map { it.pref }
         val absent = DesktopGallerySettingsSpec.notOnScreen.map { it.pref }
         val structural = DesktopGallerySettingsSpec.STRUCTURAL_ABSENT
         assertEquals("能改的与点名缺席的有重叠 —— 同一枚不许既说能改又说没有", 0, (editable intersect absent).size)
         assertEquals("两批里出现了那两枚结构性不参与的档", 0, (editable + absent).intersect(structural.toSet()).size)
-        assertEquals("14 枚偏好每一枚都要有下落", 14, (editable + absent + structural).distinct().size)
+        assertEquals("15 枚偏好每一枚都要有下落", 15, (editable + absent + structural).distinct().size)
 
-        // 而且这 14 个名字必须就是接口上那 14 个（不多不少）—— 否则"每一枚都有下落"是句空话。
+        // 而且这 15 个名字必须就是接口上那 15 个（不多不少）—— 否则"每一枚都有下落"是句空话。
         val iface = DesktopSourceTree.codeText(DesktopSourceTree.androidSource("gallery/data/GalleryPorts.kt"))
         val members = Regex("val (gallery[A-Za-z]+): StateFlow").findAll(iface).map { it.groupValues[1] }.toList()
-        assertEquals("对照组失效：接口上抽出的成员数不是 14（现在是 ${members.size}：$members）", 14, members.size)
-        assertEquals("账上的 14 枚与接口上的 14 枚不是同一批", members.sorted(), (editable + absent + structural).sorted())
+        assertEquals("对照组失效：接口上抽出的成员数不是 15（现在是 ${members.size}：$members）", 15, members.size)
+        assertEquals("账上的 15 枚与接口上的 15 枚不是同一批", members.sorted(), (editable + absent + structural).sorted())
     }
 
     /** ④ 缺席那一句不许用不承诺任何东西的措辞（与域缺席那条同族，但这里管的是**档位**级）。 */

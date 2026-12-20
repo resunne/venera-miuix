@@ -108,6 +108,7 @@ private class AndroidGalleryPreferences(private val context: Context) :
     override val galleryHideBottomBar: StateFlow<Boolean> get() = prefs.galleryHideBottomBar
     override val galleryWatercolorBeta: StateFlow<Boolean> get() = prefs.galleryWatercolorBeta
     override val galleryDownloadToast: StateFlow<Boolean> get() = prefs.galleryDownloadToast
+    override val galleryDownloadFailToast: StateFlow<Boolean> get() = prefs.galleryDownloadFailToast
     override val pixivPreviewQuality: StateFlow<PixivImageQuality> get() = prefs.pixivPreviewQuality
     // pixiv 作品页那两档走隔壁那颗接口（`GalleryPreferences` 是跨端共享读面，桌面不实现这两枚）。
     override val pageSeam: StateFlow<PixivPageSeam> get() = prefs.pixivWorkSeam

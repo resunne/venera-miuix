@@ -27,10 +27,12 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
+import com.venera.compose.sync.BackupExtraOptions
 import com.venera.compose.sync.BackupManager
 import com.venera.compose.sync.BackupTransfers
 import com.venera.compose.sync.SourceAccountMode
 import com.venera.compose.sync.WebDavConfig
+import com.venera.compose.sync.WebDavAutoSyncScheduler
 import com.venera.compose.sync.WebDavFileItem
 import com.venera.compose.sync.WebDavSyncManager
 import kotlinx.coroutines.launch
@@ -45,6 +47,8 @@ import java.util.Date
 import java.util.Locale
 import com.venera.compose.components.venera.VeneraIconButton
 import com.venera.compose.components.venera.VeneraTextField
+import com.venera.compose.feature.settings.SettingsToggle
+import com.venera.compose.ui.tokens.VeneraTokens
 
 /**
  * 生产级云同步与备份恢复配置页面
@@ -64,11 +68,29 @@ fun SyncBackupScreen(
     var password by remember { mutableStateOf(config.password) }
     var remotePath by remember { mutableStateOf(config.remotePath) }
 
+    // 周期同步：开关、分钟数、账号档都从已保存配置读；分钟数用文本态，避免输入中就被钳成 15。
+    var autoSync by remember { mutableStateOf(config.autoSync) }
+    var autoSyncIntervalText by remember { mutableStateOf(config.autoSyncIntervalMinutes.toString()) }
+    val normalizedInterval = autoSyncIntervalText.toLongOrNull()
+        ?.let { WebDavAutoSyncScheduler.normalizeIntervalMinutes(it) }
+        ?: 60L
+
+    // 整机状态三栏：默认跟随已保存配置；改了但没点保存也照样作用于本次上传/导出。
+    var includePreferences by remember { mutableStateOf(config.includePreferences) }
+    var includeCookies by remember { mutableStateOf(config.includeCookies) }
+    var includeSourceScripts by remember { mutableStateOf(config.includeSourceScripts) }
+    val extraOptions = BackupExtraOptions(includePreferences, includeCookies, includeSourceScripts)
+
     var isOperating by remember { mutableStateOf(false) }
     var remoteBackups by remember { mutableStateOf<List<WebDavFileItem>>(emptyList()) }
 
-    // 「立即上传云端」与「导出本地备份」共用这一档。默认不导出账号（包会被分享出去）。
-    var sourceAccountMode by remember { mutableStateOf(SourceAccountMode.NONE) }
+    // 「立即上传云端」「导出本地备份」「周期同步」共用这一档。
+    var sourceAccountMode by remember {
+        mutableStateOf(
+            runCatching { SourceAccountMode.valueOf(config.sourceAccountMode) }
+                .getOrDefault(SourceAccountMode.NONE)
+        )
+    }
 
     val dateFormat = remember { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()) }
 
@@ -187,6 +209,63 @@ fun SyncBackupScreen(
                             modifier = Modifier.fillMaxWidth()
                         )
 
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        SettingsToggle(
+                            title = "周期性自动同步",
+                            summary = "按周期检查同步项，有变动才上传；上传前若云端比本地新会先恢复再传，无变动跳过（任意已连接网络）",
+                            checked = autoSync,
+                            onCheckedChange = {
+                                autoSync = it
+                                if (it) {
+                                    WebDavAutoSyncScheduler.enable(context, normalizedInterval)
+                                } else {
+                                    WebDavAutoSyncScheduler.disable(context)
+                                }
+                            },
+                        )
+                        VeneraTextField(
+                            value = autoSyncIntervalText,
+                            onValueChange = { raw -> autoSyncIntervalText = raw.filter { it.isDigit() }.take(6) },
+                            label = "同步周期（分钟）",
+                            placeholder = "60",
+                            singleLine = true,
+                            enabled = autoSync,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Text(
+                            text = "最小 2 分钟；填得过小会按 2 分钟执行，改动后点「保存配置」生效",
+                            fontSize = VeneraTokens.type.badge,
+                            color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.5f),
+                        )
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        // 整机状态三栏：默认全关。这三栏含凭据与可执行脚本，必须显式勾选。
+                        Text(
+                            text = "整机状态（默认不进包，含凭据/脚本请勿分享备份文件）",
+                            fontSize = VeneraTokens.type.badge,
+                            color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.5f),
+                        )
+                        SettingsToggle(
+                            title = "偏好设置",
+                            summary = "上传/导出整个主偏好表；导入后需重启应用生效",
+                            checked = includePreferences,
+                            onCheckedChange = { includePreferences = it },
+                        )
+                        SettingsToggle(
+                            title = "全局 Cookie",
+                            summary = "含各站登录态与 Cloudflare 过盾结果，明文进包",
+                            checked = includeCookies,
+                            onCheckedChange = { includeCookies = it },
+                        )
+                        SettingsToggle(
+                            title = "漫画源脚本",
+                            summary = "带走手改过的 .js 与启用/置顶/排序；本机没装的源也能一并装回",
+                            checked = includeSourceScripts,
+                            onCheckedChange = { includeSourceScripts = it },
+                        )
+
                         Spacer(modifier = Modifier.height(12.dp))
 
                         // 保存与测试
@@ -197,9 +276,21 @@ fun SyncBackupScreen(
                                         serverUrl = serverUrl.trim(),
                                         username = username.trim(),
                                         password = password.trim(),
-                                        remotePath = remotePath.trim()
+                                        remotePath = remotePath.trim(),
+                                        autoSync = autoSync,
+                                        autoSyncIntervalMinutes = normalizedInterval,
+                                        sourceAccountMode = sourceAccountMode.name,
+                                        includePreferences = includePreferences,
+                                        includeCookies = includeCookies,
+                                        includeSourceScripts = includeSourceScripts,
                                     )
                                     syncManager.saveConfig(newCfg)
+                                    config = newCfg
+                                    if (autoSync) {
+                                        WebDavAutoSyncScheduler.enable(context, normalizedInterval)
+                                    } else {
+                                        WebDavAutoSyncScheduler.disable(context)
+                                    }
                                     Toast.makeText(context, "配置已保存", Toast.LENGTH_SHORT).show()
                                 },
                                 modifier = Modifier.weight(1f)
@@ -214,9 +305,15 @@ fun SyncBackupScreen(
                                         val testCfg = WebDavConfig(
                                             serverUrl = serverUrl.trim(),
                                             username = username.trim(),
-                                            password = password.trim(),
-                                            remotePath = remotePath.trim()
-                                        )
+                                        password = password.trim(),
+                                        remotePath = remotePath.trim(),
+                                        autoSync = autoSync,
+                                        autoSyncIntervalMinutes = normalizedInterval,
+                                        sourceAccountMode = sourceAccountMode.name,
+                                        includePreferences = includePreferences,
+                                        includeCookies = includeCookies,
+                                        includeSourceScripts = includeSourceScripts,
+                                    )
                                         val res = com.venera.compose.sync.WebDavClient(testCfg).testConnection()
                                         isOperating = false
                                         if (res.isSuccess) {
@@ -247,7 +344,7 @@ fun SyncBackupScreen(
                                 onClick = {
                                     scope.launch {
                                         isOperating = true
-                                        val res = syncManager.uploadToWebDav(sourceAccountMode)
+                                        val res = syncManager.uploadToWebDav(sourceAccountMode, extraOptions)
                                         isOperating = false
                                         if (res.isSuccess) {
                                             Toast.makeText(context, res.getOrNull(), Toast.LENGTH_SHORT).show()
@@ -257,7 +354,7 @@ fun SyncBackupScreen(
                                             }
                                         } else {
                                             android.util.Log.w("VeneraDebug", "webdav upload failed", res.exceptionOrNull())
-                                            Toast.makeText(context, "这次没同步上去 🥲 检查网络后再试一次", Toast.LENGTH_LONG).show()
+                                            Toast.makeText(context, "这次没同步上去 🥲 ${res.exceptionOrNull()?.message ?: "检查网络后再试一次"}", Toast.LENGTH_LONG).show()
                                         }
                                     }
                                 },
@@ -281,7 +378,7 @@ fun SyncBackupScreen(
                                             Toast.makeText(context, BackupTransfers.describeResult(res.getOrNull()!!), Toast.LENGTH_LONG).show()
                                         } else {
                                             android.util.Log.w("VeneraDebug", "webdav restore failed", res.exceptionOrNull())
-                                            Toast.makeText(context, "这次没恢复成 🥲 检查网络后再试一次", Toast.LENGTH_LONG).show()
+                                            Toast.makeText(context, "这次没恢复成 🥲 ${res.exceptionOrNull()?.message ?: "检查网络后再试一次"}", Toast.LENGTH_LONG).show()
                                         }
                                     }
                                 },
@@ -316,6 +413,7 @@ fun SyncBackupScreen(
                                 Text(text = "本地归档文件 (.venera)", fontSize = 15.sp, fontWeight = com.venera.compose.ui.tokens.VeneraTokens.type.weightSemibold)
                                 Text(text = "含阅读历史、漫画收藏与收藏夹、画廊收藏、关注画师、插图收藏的地址、阅读统计、屏蔽规则", fontSize = com.venera.compose.ui.tokens.VeneraTokens.type.overline, color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.5f))
                                 Text(text = "无需网络。可导入本应用备份，也可导入官方 Venera / PicaComic 的归档（那两种只带漫画收藏与历史）", fontSize = com.venera.compose.ui.tokens.VeneraTokens.type.overline, color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.5f))
+                                Text(text = "可选整机状态：偏好设置 / 全局 Cookie / 源脚本（上方三枚开关，默认关）", fontSize = com.venera.compose.ui.tokens.VeneraTokens.type.overline, color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.5f))
                             }
                         }
 
@@ -327,7 +425,7 @@ fun SyncBackupScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(text = "漫画源账号", fontSize = com.venera.compose.ui.tokens.VeneraTokens.type.sectionTitle)
                                 Text(
-                                    text = "登录凭据会以明文写进备份文件，请勿分享给他人；导入时只补齐本机尚未安装的源",
+                                    text = "登录凭据会以明文写进备份文件，请勿分享给他人；导入时只补齐本机已安装的源",
                                     fontSize = com.venera.compose.ui.tokens.VeneraTokens.type.badge,
                                     color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.5f)
                                 )
@@ -362,7 +460,10 @@ fun SyncBackupScreen(
                                 onClick = {
                                     scope.launch {
                                         isOperating = true
-                                        val res = backupManager.exportBackup(sourceAccountMode = sourceAccountMode)
+                                        val res = backupManager.exportBackup(
+                                            sourceAccountMode = sourceAccountMode,
+                                            extras = extraOptions,
+                                        )
                                         isOperating = false
                                         if (res.isSuccess) {
                                             val file = res.getOrNull()!!
@@ -452,7 +553,7 @@ fun SyncBackupScreen(
                                             Toast.makeText(context, "成功从 ${backup.name} 恢复数据！" + (res.getOrNull()?.skippedNotice?.let { "。$it" } ?: ""), Toast.LENGTH_LONG).show()
                                         } else {
                                             android.util.Log.w("VeneraDebug", "restore backup file failed", res.exceptionOrNull())
-                                            Toast.makeText(context, "这个备份没能还原 🥲 确认选的是 Venera 导出的文件", Toast.LENGTH_LONG).show()
+                                            Toast.makeText(context, "这个备份没能还原 🥲 ${res.exceptionOrNull()?.message ?: "确认选的是 Venera 导出的文件"}", Toast.LENGTH_LONG).show()
                                         }
                                     }
                                 },

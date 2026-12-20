@@ -5,6 +5,7 @@ import com.venera.compose.PixivWorkActivity
 import com.venera.compose.gallery.domain.PixivImageQuality
 
 import android.view.HapticFeedbackConstants
+import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -116,6 +117,7 @@ import com.venera.compose.components.venera.VeneraTopBarPill
 import com.venera.compose.components.venera.blurBackdropSource
 import com.venera.compose.components.venera.rememberTopBarBackdrop
 import com.venera.compose.components.venera.rememberVeneraTopAppBarBehavior
+import com.venera.compose.findActivity
 import com.venera.compose.gallery.data.GalleryImageLoader
 import com.venera.compose.gallery.data.GalleryPost
 import com.venera.compose.gallery.data.GallerySite
@@ -149,7 +151,6 @@ import com.venera.compose.ui.tokens.StatusColors
 import com.venera.compose.ui.tokens.VeneraSpacing
 import com.venera.compose.ui.tokens.VeneraTokens
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -226,16 +227,22 @@ fun GalleryScreen(
     val context = LocalContext.current
     val view = LocalView.current
     val scope = rememberCoroutineScope()
-    val vm: GalleryViewModel = viewModel()
+    // 底部 Tab 切换会 pop 当前导航条目；条目级 ViewModel 会随之销毁，saveState 也救不了它。
+    // 画廊的取数、搜索上下文与分页状态改挂 Activity：切走再回来仍是原来那一份，不重新请求。
+    // Activity 销毁才真正清账；旋转时由 ViewModelStore 保留，语义与系统配置变更一致。
+    val galleryStateOwner = remember(context) {
+        requireNotNull(context.findActivity() as? ComponentActivity) { "画廊需要 ComponentActivity 保存跨 Tab 状态" }
+    }
+    val vm: GalleryViewModel = viewModel(viewModelStoreOwner = galleryStateOwner)
     // 搜索层的状态与日榜分开两个 ViewModel：结果要跨"点进大图再返回"活下来，
     // 而日榜那份状态每次刷新都是整片替换，混在一起会互相清掉。
-    val svm: GallerySearchViewModel = viewModel()
+    val svm: GallerySearchViewModel = viewModel(viewModelStoreOwner = galleryStateOwner)
     // 「以图搜图」是第三个宿主状态，与日榜 / 搜索各自独立（分三个的理由见该类头注）。
     // 它也住 ViewModel：反搜结果要活过"点进大图页再返回"。
-    val rvm: GalleryReverseViewModel = viewModel()
+    val rvm: GalleryReverseViewModel = viewModel(viewModelStoreOwner = galleryStateOwner)
     // 猜你喜欢（首页主墙）的状态（分页、双源、可单站缺席）与日榜分开两份 —— 混在一起就是两套
     // 状态机互相清（搜索层当年分出去也是同一条理由）。为什么不复用 svm，见该类头注。
-    val fvm: GalleryForYouViewModel = viewModel()
+    val fvm: GalleryForYouViewModel = viewModel(viewModelStoreOwner = galleryStateOwner)
 
     // 离开这一屏（点进大图页 / 画师页 / 切底部 Tab）就把**展开着的**搜索层收成一条。
     //
@@ -249,9 +256,14 @@ fun GalleryScreen(
     //
     // 只收 **INPUT** 态：RESULTS 那一态是用户正在看的结果墙，收回会把墙上的滚动位置
     // 与翻页游标一起搅掉，而那正是 `contexts` 弹栈要保的东西。
+    // 大图页回传的当前作品。ON_RESUME 只负责取回，真正滚动等下面那面墙完成重组后再做。
+    var viewerReturnUid by remember { mutableStateOf<String?>(null) }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewerReturnUid = GalleryViewerQueue.consumeViewedUid()
+            }
             if (event == Lifecycle.Event.ON_STOP &&
                 // 反搜层开着时**不收**：那一态输入行画的是反搜框（`expanded || rvm.open`），
                 // 而反搜结果墙照旧。收条会把搜索卡收成一行、焦点清掉，两层状态开始各说各话
@@ -637,12 +649,8 @@ fun GalleryScreen(
 
     // 猜你喜欢（首页主墙）的取数：**首页一进来就取**（它就是主墙，没有"滑到那一页才取"的前提了）。
     // 条目组合重建时 loadedKey 守卫放行第二次拉（与日榜 `LaunchedEffect(vm.refreshTick)` 同一条）。
-    //
-    // ⚠️ 原来这里只有 loadedKey 一道守卫，而它**挡不住切 Tab**：切走时这条目的地是被 pop 掉的
-    // （`gotoTab` 的 `popUpTo{saveState=true}`），VM 随之清空，新实例的 loadedKey 恒为 null
-    // ⇒ 每次回到画廊都真发一笔，而且 `fvm.seed` 是新值、推荐标签整批重抽 —— 用户读到的
-    // 就是"整个页面重新加载、内容还换了"。日榜那头 09-29 配过的同日门，这一屏当时漏了。
-    // 补的就是那道门：铺着今天的快照就不联网，要新内容靠「换一批」。
+    // 现在 VM 挂在 Activity 上，切 Tab 回来仍命中同一个 loadedKey，不会重抽种子或重发请求；
+    // 下面的同日快照门继续兜住进程重建那一档，要新内容仍由「换一批」显式发起。
     //
     // ⚠️ 原来这里还要等日榜先落地（两页各抢各的带宽）。现在主墙就是它：
     // 猜你喜欢**先**取，日榜（预览行）随后 —— 顺序反过来才符合"进屏第一眼是主墙"。
@@ -662,27 +670,38 @@ fun GalleryScreen(
     // 的守卫 —— 那是"两面墙共用一屏、只画当前那一面"时代的产物。现在首页那条主墙**恒为**
     // 猜你喜欢（每日热门搬去了二级页），所以那个守卫恒真、那个键恒不变：
     // 留着它只会让下一个人以为"这一屏还可能不是猜你喜欢"。
-    // 「离开这面墙时看到第几张」记在 saveable 里，而不是 VM 里 ——
-    // 切主 Tab 走的是 `gotoTab` 的 `popUpTo(startDestination){saveState=true}`，这条目的地是被
-    // **pop** 掉的：`NavBackStackEntry` 类头明写 "ViewModels will be cleared"，saveState 只救
-    // `rememberSaveable` 那一族（判据出处见 `GalleryWallDepth` 的头注）。
+    // 「离开这面墙时看到第几张」与内容锚都住在 Activity 级 fvm，不再依赖导航 saveState。
     // 锚 = 记下位置时墙上第一张的 id：换一批之后同一个序号指的是另一块内容，
     // 把人送到那儿既不是"回到原处"，也会让续页判据以为已经到底。−1 = 还没记过。
-    var forYouDepthAnchor by rememberSaveable { mutableLongStateOf(-1L) }
-    var forYouDepthIndex by rememberSaveable { mutableIntStateOf(0) }
+    // 位置与内容锚直接住在 Activity 级 fvm：切主 Tab 不经过导航 saveState 也不会丢。
+    // 每次组合重建都先落点、再开记录，否则记录流首帧会写入 0，覆盖真实深度。
+    var forYouDepthRestored by remember { mutableStateOf(false) }
+
+    LaunchedEffect(forYouGridState) {
+        val currentAnchor = fvm.posts.firstOrNull()?.id
+        val target = depthToApply(
+            saved = if (fvm.wallDepthAnchor == -1L) null else SavedWallDepth(fvm.wallDepthAnchor, fvm.wallDepthIndex),
+            currentAnchorId = currentAnchor,
+        )
+        if (target != null) forYouGridState.scrollToItem(target)
+        forYouDepthRestored = true
+    }
 
     LaunchedEffect(forYouGridState) {
         snapshotFlow {
             val info = forYouGridState.layoutInfo
-            (info.visibleItemsInfo.firstOrNull()?.index ?: 0) to fvm.posts.firstOrNull()?.id
+            Triple(
+                info.visibleItemsInfo.firstOrNull()?.index ?: 0,
+                fvm.posts.firstOrNull()?.id,
+                forYouDepthRestored,
+            )
         }
             .distinctUntilChanged()
-            .collect { (index, anchor) ->
-                // 墙上还没内容时不记：那一次报回来的 0 会把用户真实离开的位置抹掉，
-                // 而"下一轮落地该落第几张"这个判据从此就没有输入了。
-                if (anchor == null) return@collect
-                forYouDepthAnchor = anchor
-                forYouDepthIndex = index
+            .collect { (index, anchor, restored) ->
+                // 墙上还没内容、或上次位置还没恢复时不记：那一次 0 不是用户真实的浏览深度。
+                if (!restored || anchor == null) return@collect
+                fvm.wallDepthAnchor = anchor
+                fvm.wallDepthIndex = index
             }
     }
 
@@ -700,11 +719,11 @@ fun GalleryScreen(
         if (fvm.generation == 0 || fvm.appliedGeneration == fvm.generation) return@LaunchedEffect
         val anchor = fvm.posts.firstOrNull()?.id ?: return@LaunchedEffect
         val target = depthToApply(
-            saved = if (forYouDepthAnchor == -1L) null else SavedWallDepth(forYouDepthAnchor, forYouDepthIndex),
+            saved = if (fvm.wallDepthAnchor == -1L) null else SavedWallDepth(fvm.wallDepthAnchor, fvm.wallDepthIndex),
             currentAnchorId = anchor,
         ) ?: 0
         forYouGridState.scrollToItem(target)
-        forYouDepthIndex = target
+        fvm.wallDepthIndex = target
         fvm.appliedGeneration = fvm.generation
     }
 
@@ -907,6 +926,19 @@ fun GalleryScreen(
             guard.blockedGalleryRule(author = post.author, tags = post.tagList)?.pattern
         }
     }
+
+    /**
+     * 大图页续页回来后要并进 pager 的那批图：与墙上**同一把** `buildGalleryWall` 判据。
+     *
+     * 不能直接把 `forYouWall` / `searchWall` 那几颗 `remember` 结果交出去：它们只在宿主重组时
+     * 才重算，而大图页盖在上面时宿主 Activity 停在后台、不会重组。这里吃**原始状态**
+     * （`fvm.posts` / `svm.results`），由大图页的 `snapshotFlow` 订阅——状态一落地就能读到新列表，
+     * 且仍然过滤掉被屏蔽 / 分级挡下的条目，与用户在网格上看到的顺序一致。
+     */
+    fun viewerWallPosts(raw: List<GalleryPost>): List<GalleryPost> =
+        buildGalleryWall(raw, maskMode, blockAi = blockAi) { post ->
+            guard.blockedGalleryRule(author = post.author, tags = post.tagList)?.pattern
+        }.cards.map { it.post }
     // 日榜那一批（首页预览行 + 二级页全量）**同一把判据**：预览上没被挡的图，
     // 点进二级页也不能变成裸的（同一张图在同一页面的两处待遇不同）。
     val wall = remember(vm.posts, maskMode, rules, blockAi) {
@@ -952,7 +984,11 @@ fun GalleryScreen(
     //
     // 写成"只在真不一样时才写"是刻意的：两条 effect 互为镜像，任一条无条件写都会来回抖。
     LaunchedEffect(svm.domain) {
-        if (homeDomain != svm.domain.name) homeDomain = svm.domain.name
+        if (homeDomain != svm.domain.name) {
+            homeDomain = svm.domain.name
+            // 交接导致的真实切域同样回顶；域没变时（含切 Tab 重建）绝不碰滚动位置。
+            forYouGridState.scrollToItem(0)
+        }
     }
     val rankingMode = PixivRankingMode.entries.first { it.name == pixivModeName }
     var pixivRanking by remember { mutableStateOf(emptyList<PixivWork>()) }
@@ -1029,7 +1065,7 @@ fun GalleryScreen(
     var pixivUsersCaption by remember { mutableStateOf(pixivStore.usersCaption) }
     /** 「这两栏取过没有」的凭证。键 = 自己的 uid；登录态一变就作废（见 clear）。 */
     var pixivUsersLoadedKey by remember { mutableStateOf(pixivStore.usersLoadedKey) }
-    /** 下拉刷新那枚把手：它一变就重发（凭证同时被清空）。 */
+    /** 推荐画师两栏的刷新凭证：它一变就重发（凭证同时被清空）。 */
     var pixivArtistsTick by remember { mutableStateOf(0) }
     /**
      * 「画师」那一格摆哪一半（已关注 / 发现）。
@@ -1075,7 +1111,6 @@ fun GalleryScreen(
     //
     // 两件事在这条 effect 里定：
     // 1. **切域回来不重发**：命中 [pixivRankingCache] 就直接摆那一档（用户「不要每次切页面都刷新」）。
-    //    缓存只在"用户下拉"那一下整批清空（见 [refreshWholePage]），所以刷新仍是真刷新。
     // 2. **登录着就走 app-api**：www 那条是匿名的，站方给不给看运气，而一旦不给屏上只有一句
     //    "这一档没有答上" —— 那张截图上排行榜整档空着就是它。app-api 要票据、答复里还带标题。
     LaunchedEffect(domain, rankingMode, pixivWorks, pixivRankingTick, pixivAuth) {
@@ -1312,9 +1347,80 @@ fun GalleryScreen(
     //  - 种子那一跳：`p = 页码 + 1`，三枚种子各取一页、去重后追加。
     // 追加时**一律按 uid 去重**：站方推荐跨页会重复（它按兴趣打分，不是按页切），
     // 不去重就是同一张图在瀑布流里连着出现两遍 —— 这一族本仓犯过一次（复读页那轮）。
+    //
+    // 抽成局部 suspend 函数是因为它现在有**两个入口**：网格滑到页尾（下面的 effect）与大图页翻到
+    // 墙尾（[GalleryViewerLoadMore.requestMore]）。两处各写一遍续页逻辑，迟早一处修了另一处没修。
+    suspend fun fetchPixivRecommendMore() {
+        val works = pixivWorks ?: return
+        if (domain != GalleryHomeDomain.PIXIV) return
+        if (pixivRecommend.isEmpty() || pixivRecommendExhausted) return
+        if (pixivRecommendLoading || pixivRecommendLoadingMore || pixivRecommendMoreFailed) return
+        pixivRecommendLoadingMore = true
+        // 每发一新的一轮就把上一轮的失败读数清掉：留着的话页脚会在新一趟成功之后
+        // 还念"没取上"。
+        pixivRecommendMoreFailed = false
+        try {
+            if (pixivRecommendStation) {
+                val next = pixivRecommendNext
+                val bearer = pixivAccount?.bearerOrNull()
+                if (next == null || bearer == null) {
+                    // 没有游标 / 票据这一刻取不到：这一轮到此为止，别把页脚永远转着。
+                    pixivRecommendExhausted = true
+                } else {
+                    val result = works.recommended(bearer, next)
+                    val page = result.getOrNull()
+                    if (page == null) {
+                        // 失败**不是**"到底了"：置 exhausted 会让闸门永久拦住续页，
+                        pixivRecommendCaption = result.exceptionOrNull()?.let { error ->
+                            Log.w("VeneraDebug", "pixiv recommend next page failed", error)
+                            RECOMMEND_CAPTION_FAILED
+                        }
+                        pixivRecommendMoreFailed = true
+                    } else {
+                        val seen = pixivRecommend.mapTo(HashSet()) { it.post.uid }
+                        pixivRecommend = pixivRecommend + page.works.filter { it.post.uid !in seen }
+                        pixivRecommendNext = page.nextUrl
+                        if (page.nextUrl == null) pixivRecommendExhausted = true
+                    }
+                }
+            } else {
+                val nextPage = pixivRecommendSeedPage + 1
+                val picked = ArrayList<PixivWork>()
+                // 三枚种子**全败**才算这一下没取上；只要有一枚答了，墙就有新东西可加。
+                // 从前是三个 `getOrNull()` 一吞了之：全败走到"fresh 为空"那支，
+                // 于是把"我们没取成"写成"这几枚标签没有新东西了"。
+                var seedFailures = 0
+                pixivSeeds.forEach { seed ->
+                    val outcome = works.tagWorks(seed, page = nextPage)
+                    outcome.onFailure { error ->
+                        seedFailures++
+                        Log.w("VeneraDebug", "pixiv recommend seed '$seed' page $nextPage failed", error)
+                    }
+                    picked += outcome.getOrNull().orEmpty()
+                }
+                val seen = pixivRecommend.mapTo(HashSet()) { it.post.uid }
+                val fresh = picked.filter { it.post.uid !in seen }
+                if (fresh.isEmpty()) {
+                    if (seedFailures > 0) {
+                        // 败了，不是到底：不动 exhausted，页尾给一条重试（见下面那格）。
+                        pixivRecommendMoreFailed = true
+                        pixivRecommendCaption = "推荐这一回没续上，稍后再试。"
+                    } else {
+                        // 三枚种子这一页都没新东西 = 到底了（再往后取只会是同一批）。
+                        pixivRecommendExhausted = true
+                    }
+                } else {
+                    pixivRecommend = pixivRecommend + fresh.distinctBy { it.post.uid }
+                    pixivRecommendSeedPage = nextPage
+                }
+            }
+        } finally {
+            pixivRecommendLoadingMore = false
+        }
+    }
+
     LaunchedEffect(forYouGridState, domain, pixivWorks) {
-        val works = pixivWorks ?: return@LaunchedEffect
-        if (domain != GalleryHomeDomain.PIXIV) return@LaunchedEffect
+        if (pixivWorks == null || domain != GalleryHomeDomain.PIXIV) return@LaunchedEffect
         snapshotFlow {
             val info = forYouGridState.layoutInfo
             GalleryLoadMoreState(
@@ -1331,65 +1437,7 @@ fun GalleryScreen(
             .collect { state ->
                 if (!state.wallActive || state.exhausted || state.busy) return@collect
                 if (state.lastIndex < 0 || state.visibleIndex < state.lastIndex - LOAD_MORE_AHEAD) return@collect
-                pixivRecommendLoadingMore = true
-                // 每发一新的一轮就把上一轮的失败读数清掉：留着的话页脚会在新一趟成功之后
-                // 还念"没取上"。
-                pixivRecommendMoreFailed = false
-                if (pixivRecommendStation) {
-                    val next = pixivRecommendNext
-                    val bearer = pixivAccount?.bearerOrNull()
-                    if (next == null || bearer == null) {
-                        // 没有游标 / 票据这一刻取不到：这一轮到此为止，别把页脚永远转着。
-                        pixivRecommendExhausted = true
-                    } else {
-                        val result = works.recommended(bearer, next)
-                        val page = result.getOrNull()
-                        if (page == null) {
-                            // 失败**不是**"到底了"：置 exhausted 会让闸门永久拦住续页，
-                            pixivRecommendCaption = result.exceptionOrNull()?.let { error ->
-                                Log.w("VeneraDebug", "pixiv recommend next page failed", error)
-                                RECOMMEND_CAPTION_FAILED
-                            }
-                            pixivRecommendMoreFailed = true
-                        } else {
-                            val seen = pixivRecommend.mapTo(HashSet()) { it.post.uid }
-                            pixivRecommend = pixivRecommend + page.works.filter { it.post.uid !in seen }
-                            pixivRecommendNext = page.nextUrl
-                            if (page.nextUrl == null) pixivRecommendExhausted = true
-                        }
-                    }
-                } else {
-                    val nextPage = pixivRecommendSeedPage + 1
-                    val picked = ArrayList<PixivWork>()
-                    // 三枚种子**全败**才算这一下没取上；只要有一枚答了，墙就有新东西可加。
-                    // 从前是三个 `getOrNull()` 一吞了之：全败走到"fresh 为空"那支，
-                    // 于是把"我们没取成"写成"这几枚标签没有新东西了"。
-                    var seedFailures = 0
-                    pixivSeeds.forEach { seed ->
-                        val outcome = works.tagWorks(seed, page = nextPage)
-                        outcome.onFailure { error ->
-                            seedFailures++
-                            Log.w("VeneraDebug", "pixiv recommend seed '$seed' page $nextPage failed", error)
-                        }
-                        picked += outcome.getOrNull().orEmpty()
-                    }
-                    val seen = pixivRecommend.mapTo(HashSet()) { it.post.uid }
-                    val fresh = picked.filter { it.post.uid !in seen }
-                    if (fresh.isEmpty()) {
-                        if (seedFailures > 0) {
-                            // 败了，不是到底：不动 exhausted，页尾给一条重试（见下面那格）。
-                            pixivRecommendMoreFailed = true
-                            pixivRecommendCaption = "推荐这一回没续上，稍后再试。"
-                        } else {
-                            // 三枚种子这一页都没新东西 = 到底了（再往后取只会是同一批）。
-                            pixivRecommendExhausted = true
-                        }
-                    } else {
-                        pixivRecommend = pixivRecommend + fresh.distinctBy { it.post.uid }
-                        pixivRecommendSeedPage = nextPage
-                    }
-                }
-                pixivRecommendLoadingMore = false
+                fetchPixivRecommendMore()
             }
     }
 
@@ -1482,62 +1530,9 @@ fun GalleryScreen(
     // "整页"= 这一屏上所有腿都重发：图库站那侧是日榜 + 猜你喜欢两腿；Pixiv 那侧是排行榜 + 推荐两腿。
     // 只刷脚下那面墙会留下"上面那排还是旧的"，而用户读到的是一屏没刷新。
     //
-    // `pullRefreshing` 是**屏上自己记的一次**，不直接吃任何一条腿的 loading：那几条 loading
-    // 同时被"切域""换档位""加载更多"复用，照搬会把那些动作也点亮成"正在下拉刷新"。
-    // 收尾的条件与网络收藏那屏同形：**先见过 loading 起来、再落下**才算这次结束；
-    // 一条腿都没起 loading（比如刷新同步早退）时兜一个 600ms，别让那一行永远挂着。
-    var pullRefreshing by remember { mutableStateOf(false) }
-    var pullSawLoading by remember { mutableStateOf(false) }
-    val pullLoading = vm.isLoadingFeed || fvm.isLoading || pixivRecommendLoading || pixivRankingLoading
-    LaunchedEffect(pullRefreshing, pullLoading) {
-        if (!pullRefreshing) {
-            pullSawLoading = false
-            return@LaunchedEffect
-        }
-        if (pullLoading) {
-            pullSawLoading = true
-            return@LaunchedEffect
-        }
-        if (!pullSawLoading) {
-            delay(600)
-            if (pullRefreshing && !pullLoading && !pullSawLoading) pullRefreshing = false
-        } else {
-            pullRefreshing = false
-        }
-    }
-    val refreshWholePage: () -> Unit = {
-        pullSawLoading = false
-        pullRefreshing = true
-        if (domain == GalleryHomeDomain.PIXIV) {
-            // 那几枚 tick 只是让对应 effect 重跑；真正让它们"不命中缓存"的是这几行清空。
-            pixivRankingCache.clear()
-            pixivRecommendLoadedKey = null
-            // 上一轮续页留下的"没续上"也作废：留着的话新一趟还没发，页脚先念一句旧的失败。
-            pixivRecommendMoreFailed = false
-            pixivRecommendCaption = null
-            // 关注 / 推荐画师也一起重取（这三栏都在同一屏，用户下拉时的心智是"整页都刷"）。
-            pixivUsersLoadedKey = null
-            pixivRankingTick++
-            pixivRecommendTick++
-            pixivArtistsTick++
-        } else {
-            // 两腿都走"用户主动"那条路：先清 60 秒熔断再置 force，否则按下必然还是同一句
-            // "熔断中" —— 那就是一枚假按钮（这两枚把手存在的意义正是防它）。
-            //
-            // ⚠️ 日榜这一腿用 [GalleryViewModel.refreshKeepingContent] 而不是 `refresh()`：
-            // 后者会把 `posts` 清空 ⇒ 下拉那一下整面墙换成骨架、等三站都回来才重新长出来
-            // （用户同一条反馈里的「每日热门这个加载时间太长了」多半就是这个"先清再等"）。
-            // 现在旧屏留着，新的一批落地时整屏替换。
-            resetBreakers()
-            forceNextLoad = true
-            vm.refreshKeepingContent()
-            retryForYouFromUser()
-        }
-    }
-
-    // 切域 = 第 2~4 节的 key 整批改换。懒列表在第 0 项之后换项会让视口锚点漂 ——
-    // 所以回到顶部，别让用户落在"换了内容的那一格"上。
-    LaunchedEffect(domain) { forYouGridState.scrollToItem(0) }
+    // 切域回顶只在两个真正修改 homeDomain 的入口执行。
+    // 不能写成 LaunchedEffect(domain) { scrollToItem(0) }：每次从底部 Tab 回来都会首帧执行，
+    // 即使域没变也会把刚恢复的浏览深度再次抹掉。
 
     // 打码那一把与首页其余三批**同一颗** `buildGalleryWall`（同一张图在两处待遇不同是最难解释的不一致）。
     //
@@ -1738,6 +1733,48 @@ fun GalleryScreen(
     val pixivArtistMode = domain == GalleryHomeDomain.PIXIV &&
         svm.pixivKind == PixivSearchKind.ARTIST
 
+    // 从大图返回 → 落到刚刚看到的那张卡。
+    //
+    // 大图在独立 Activity 里翻页时只回传 uid，不直接操作这两把 LazyStaggeredGridState：
+    // 后台屏幕可能还没按续页后的新列表重组，提前滚会被旧 item 数截回原来的位置。
+    // 这里以卡片列表为 key，等新卡进入组合后再换算；若原始墙里已有、屏上还没摆出来就多等一轮。
+    LaunchedEffect(
+        viewerReturnUid,
+        searchWallActive,
+        pixivArtistMode,
+        domain,
+        searchWall.cards,
+        homeWallReading.wall.cards,
+        homeSections.size,
+        svm.results.size,
+        fvm.posts.size,
+        pixivRecommend.size,
+    ) {
+        val uid = viewerReturnUid ?: return@LaunchedEffect
+        val searchGridActive = searchWallActive && !pixivArtistMode
+        val cards = if (searchGridActive) searchWall.cards else homeWallReading.wall.cards
+        val rawPosts = when {
+            searchGridActive -> svm.results
+            domain == GalleryHomeDomain.PIXIV -> pixivRecommend.map { it.post }
+            else -> fvm.posts
+        }
+        val target = viewerReturnItemIndex(
+            posts = cards.map { it.post },
+            viewedUid = uid,
+            // 首页恒有一颗 header（chrome / 头图同住其中），之后才是各节与卡片；搜索墙没有前导项。
+            leadingItemCount = if (searchGridActive) 0 else 1 + homeSections.size,
+        )
+        if (target == null) {
+            // 最新原始墙里也没有 = 这张不是当前这面墙的作品（或刚被过滤），丢掉这笔旧位置。
+            // 原始墙有、cards 还没有 = 宿主尚未重组，保留到下一次列表变化再落点。
+            if (viewerWallPosts(rawPosts).none { it.uid == uid }) viewerReturnUid = null
+            return@LaunchedEffect
+        }
+        // 直接落点而不是长距离动画：返回后应立即看到当前作品，也避免跨越几百张卡时逐张测量。
+        if (searchGridActive) gridState.scrollToItem(target) else forYouGridState.scrollToItem(target)
+        viewerReturnUid = null
+    }
+
     // 页尾那一行：搜索与猜你喜欢各一句，**类型显式写出来**（`when` 里混 `@Composable {}` 字面量
     // 会被推成 Unit?，编译器就不认了）。
     val searchFooter: (@Composable () -> Unit)? = if (searchWallActive && !pixivArtistMode) {
@@ -1774,17 +1811,27 @@ fun GalleryScreen(
     // 放在宿主层就会出现"屏上是主墙、页尾还写着日榜那天"的错配）。
 
     // 搜索的滚动记录 / 恢复（`recordScroll` 与 `scrollToItem` 用的都是 item index）。
+    // VM 现在跨 Tab 存活，重建组合后先从同一颗 VM 取回深度；恢复完成前不记录首帧的 0。
+    var searchDepthRestored by remember { mutableStateOf(false) }
+    LaunchedEffect(gridState) {
+        if (svm.results.isNotEmpty()) gridState.scrollToItem(svm.recordedScrollIndex())
+        searchDepthRestored = true
+    }
     // ⚠️ 键里必须带上"这面墙是不是活的"：搜索墙不接管时它根本不在布局，
     LaunchedEffect(gridState) {
         snapshotFlow {
             // 判据吃 `svm.hasQuery`（与下面续页那一处同一条）：pixiv 那一域没有标签胶囊，
             // 按 `filters` 判会让它的落点一次都记不下来。
             val wallActive = svm.active && svm.hasQuery && (svm.page > 0 || svm.isSearching)
-            wallActive to (gridState.layoutInfo.visibleItemsInfo.firstOrNull()?.index ?: 0)
+            Triple(
+                wallActive,
+                gridState.layoutInfo.visibleItemsInfo.firstOrNull()?.index ?: 0,
+                searchDepthRestored,
+            )
         }
             .distinctUntilChanged()
-            .collect { (wallActive, index) ->
-                if (!wallActive) return@collect
+            .collect { (wallActive, index, restored) ->
+                if (!wallActive || !restored) return@collect
                 svm.recordScroll(index)
             }
     }
@@ -2008,6 +2055,19 @@ fun GalleryScreen(
                     // 交给大图页，顺序即屏上顺序。搜索结果、主墙、二级页三面墙各自交各自的队列，
                     // 所以三处都有左右翻，且翻页范围不会跨到另一面墙去。
                     GalleryViewerQueue.set(searchWall.cards.map { it.post })
+                    // 大图页翻到搜索墙尾时接着取下一页（同一份搜索 ViewModel 的续页通道，
+                    // 闸门与网格滑到底那处完全一致：没到底、没在取、上一笔没失败）。
+                    GalleryViewerQueue.attachLoadMore(
+                        GalleryViewerLoadMore(
+                            currentPosts = { viewerWallPosts(svm.results) },
+                            canLoadMore = {
+                                svm.active && svm.hasQuery && svm.page > 0 &&
+                                    !svm.exhausted && !svm.isSearching && !svm.isLoadingMore &&
+                                    svm.loadMoreError == null
+                            },
+                            requestMore = { svm.runSearch(svm.page + 1) },
+                        ),
+                    )
                     onOpenPost(post.site, post.id)
                 },
                 // 「p 站搜索出来的图片卡片就不要带 p 站图标了，按照外面的头像 + 标题 + 作者名」）。
@@ -2061,9 +2121,6 @@ fun GalleryScreen(
                     imageLoader = imageLoader,
                     columnCount = columnCount,
                     state = forYouGridState,
-                    // 下拉刷新：整页那四条腿一起重发，动画长在搜索条下面那一行（见 GalleryForYouPage）。
-                    onRefresh = refreshWholePage,
-                    refreshing = pullRefreshing,
                     // 站方标题只在 pixiv 那一域有意义（booru 三站的 API 根本没有标题这一格，
                     // 它们的标题是标签算出来的）。传空表 = 墙的行为与从前逐字一致。
                     stationTitles = if (domain == GalleryHomeDomain.PIXIV) {
@@ -2139,7 +2196,13 @@ fun GalleryScreen(
                             // 内容域那一排第三轮起住在这一行（用户稿：「看下站源切换能不能做成这样」）。
                             // 必填、没有默认值：漏传就是把切换器整排摘掉，而"切不回图库站"是当天刚修过那一族。
                             domain = domain,
-                            onPickDomain = { picked -> homeDomain = picked.name },
+                            onPickDomain = { picked ->
+                                if (domain != picked) {
+                                    homeDomain = picked.name
+                                    // 只有用户真的切域才回顶；底部 Tab 重建不会经过这里。
+                                    scope.launch { forYouGridState.scrollToItem(0) }
+                                }
+                            },
                             // 搜索一开，这一条就让位给从它身上长开的卡（两端同一个共享元素 key，
                             // 结果态滚到 1/3 那一路的对面是**顶栏胶囊**那一对（本轮不做），
                             // 这里只认"搜索开没开"，免得条在屏幕外跟着翻档、给卡一个看不见的落点。
@@ -2161,6 +2224,31 @@ fun GalleryScreen(
                         // 队列 = 屏上这一池。从前这里写死 `forYouWall`，切到 Pixiv 域就变成
                         // 「卡是 pixiv 的、左右滑过去全是 booru 的」—— 与本仓那族"复读页"同一形。
                         GalleryViewerQueue.set(homeWallReading.wall.cards.map { it.post })
+                        // 大图页翻到墙尾 → 叫底下这面墙接着取下一页（域不同，取数的那本账也不同）：
+                        // booru 域走猜你喜欢的 ViewModel，pixiv 域走种子 / 站方推荐那条腿。
+                        GalleryViewerQueue.attachLoadMore(
+                            if (domain == GalleryHomeDomain.PIXIV) {
+                                GalleryViewerLoadMore(
+                                    currentPosts = { viewerWallPosts(pixivRecommend.map { it.post }) },
+                                    canLoadMore = {
+                                        pixivWorks != null && pixivRecommend.isNotEmpty() &&
+                                            !pixivRecommendExhausted && !pixivRecommendLoading &&
+                                            !pixivRecommendLoadingMore && !pixivRecommendMoreFailed
+                                    },
+                                    requestMore = { scope.launch { fetchPixivRecommendMore() } },
+                                )
+                            } else {
+                                GalleryViewerLoadMore(
+                                    currentPosts = { viewerWallPosts(fvm.posts) },
+                                    canLoadMore = {
+                                        fvm.stage == GalleryForYouStage.READY && fvm.page > 0 &&
+                                            !fvm.exhausted && !fvm.isLoading && !fvm.isLoadingMore &&
+                                            fvm.loadMoreError == null
+                                    },
+                                    requestMore = { fvm.loadMore() },
+                                )
+                            },
+                        )
                         onOpenPost(post.site, post.id)
                     },
                     onRetry = { retryForYouFromUser() },

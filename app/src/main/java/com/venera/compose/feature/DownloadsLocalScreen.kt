@@ -162,7 +162,8 @@ fun DownloadsLocalScreen(
     // 漫画段的体积读数：rootPath 整棵树的大小，进页时后台算一轮（不逐卡实时算）。
     var bytesByPath by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
 
-    var segment by rememberSaveable { mutableStateOf(DownloadsLocalSegment.QUEUE) }
+    // 下载页默认落在图片：图片记录是用户最常回看的下载结果，打开页面即可继续处理图片。
+    var segment by rememberSaveable { mutableStateOf(DownloadsLocalSegment.IMAGE) }
     var isMultiSelect by rememberSaveable { mutableStateOf(false) }
     // 三段各一本选中账：键分别是 taskId / 磁盘根路径 / 记录 id，互不串味。
     val selectedTaskIds = remember { mutableStateMapOf<String, Boolean>() }
@@ -198,6 +199,49 @@ fun DownloadsLocalScreen(
         taskSheetFor = null
         bookSheetFor = null
         gallerySheetFor = null
+    }
+
+    fun retryFailedGalleryDownloads() {
+        val failed = galleryTasks.filter { it.status == GalleryDownloadStatus.FAILED }
+        if (failed.isEmpty()) return
+        failed.forEach { galleryManager.retry(it.id) }
+        Toast.makeText(context, "已重新下载 ${failed.size} 张失败图片", Toast.LENGTH_SHORT).show()
+    }
+
+    /** 图片多选条的下载动作：点按遵守已有文件去重，长按强制重新取原图。 */
+    fun downloadSelectedGallery(force: Boolean) {
+        val selected = galleryTasks
+            .filter { it.id in selectedGalleryIds && it.status != GalleryDownloadStatus.RUNNING }
+        if (selected.isEmpty()) {
+            Toast.makeText(context, "所选图片都正在下载", Toast.LENGTH_SHORT).show()
+            return
+        }
+        selected.forEach { task ->
+            when {
+                // 失败记录直接沿用原任务重试，避免同一张图留下两条失败记录。
+                task.status == GalleryDownloadStatus.FAILED && !force -> galleryManager.retry(task.id)
+                else -> {
+                    // force 也要清掉旧的失败记录；enqueue 只会替换 COMPLETED 记录。
+                    if (task.status == GalleryDownloadStatus.FAILED) galleryManager.delete(task.id)
+                    galleryManager.enqueue(
+                        post = task.post,
+                        title = task.title,
+                        userId = task.userId,
+                        artistName = task.artistName,
+                        force = force,
+                    )
+                }
+            }
+        }
+        isMultiSelect = false
+        selectedTaskIds.clear()
+        selectedComicPaths.clear()
+        selectedGalleryIds.clear()
+        Toast.makeText(
+            context,
+            if (force) "已重新提交 ${selected.size} 张图片" else "已提交 ${selected.size} 张图片",
+            Toast.LENGTH_SHORT,
+        ).show()
     }
 
     // CBZ 导入：选择器 → 暂存 cacheDir → manager 导入（原本地书架流程原样）。
@@ -334,6 +378,11 @@ fun DownloadsLocalScreen(
                     if (segment == DownloadsLocalSegment.IMAGE && galleryClearableCount > 0) {
                         TextButton(onClick = { galleryManager.clearFinished() }) {
                             Text("清理记录 $galleryClearableCount")
+                        }
+                    }
+                    if (segment == DownloadsLocalSegment.IMAGE && galleryFailed > 0) {
+                        TextButton(onClick = { retryFailedGalleryDownloads() }) {
+                            Text("重下失败 $galleryFailed")
                         }
                     }
                     if (segment == DownloadsLocalSegment.COMIC) {
@@ -550,6 +599,17 @@ fun DownloadsLocalScreen(
                         }
                         DownloadsLocalSegment.COMIC, DownloadsLocalSegment.IMAGE -> {
                             if (picking) {
+                                if (segment == DownloadsLocalSegment.IMAGE) {
+                                    MultiSelectBarAction(
+                                        icon = Icons.Outlined.Download,
+                                        label = "下载",
+                                        // 点按由 GalleryDownloadManager 的去重判据保护；长按绕过已下载判据。
+                                        onClick = { downloadSelectedGallery(force = false) },
+                                        onLongClick = { downloadSelectedGallery(force = true) },
+                                        longPressIcon = Icons.Outlined.Refresh,
+                                        longPressIconDescription = "长按重新下载",
+                                    )
+                                }
                                 MultiSelectBarAction(
                                     icon = Icons.Outlined.Delete,
                                     label = if (segment == DownloadsLocalSegment.COMIC) "删除" else "删记录",

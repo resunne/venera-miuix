@@ -34,6 +34,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.material3.Icon
 import com.venera.compose.components.isWideScreen
 import com.venera.compose.ui.tokens.VeneraTokens
 import top.yukonga.miuix.kmp.basic.Text
@@ -69,6 +71,9 @@ fun VeneraSegmentedButton(
     /** 这一排落在哪种底上 —— 未选档"看不看得见"完全由它决定（见类头注那两条现量）。 */
     backdrop: SegmentedBackdrop,
     modifier: Modifier = Modifier,
+    /** Optional icon for each segment. When [showLabels] is false, icons become the visible label. */
+    icons: List<ImageVector> = emptyList(),
+    showLabels: Boolean = true,
     /**
      * 每段右侧的角标文本（null / 缺项 = 这一段不画角标）。
      *
@@ -130,15 +135,25 @@ fun VeneraSegmentedButton(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.padding(horizontal = hPad),
                 ) {
-                    Text(
-                        text = label,
-                        fontSize = labelSize,
-                        fontWeight = tokens.type.weightMedium,
-                        color = labelColor,
-                        maxLines = 1,
-                        textAlign = TextAlign.Center,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    icons.getOrNull(index)?.let { icon ->
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = label,
+                            tint = labelColor,
+                            modifier = Modifier.size(if (showLabels) 18.dp else 24.dp),
+                        )
+                    }
+                    if (showLabels) {
+                        Text(
+                            text = label,
+                            fontSize = labelSize,
+                            fontWeight = tokens.type.weightMedium,
+                            color = labelColor,
+                            maxLines = 1,
+                            textAlign = TextAlign.Center,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                     if (badge != null) {
                         Spacer(modifier = Modifier.width(tokens.spacing.space2))
                         // 角标本身也走一次换数动画：检查完从 3 变 0 时，直接消失会像点漏了

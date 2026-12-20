@@ -2,16 +2,20 @@ package com.venera.compose.gallery.data
 
 import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Environment
 import android.provider.MediaStore
+import android.provider.Settings
 import com.venera.compose.data.network.HttpRejectedException
 import com.venera.compose.data.network.VeneraNetworkClient
 import com.venera.compose.data.platform.CacheDirs
+import com.venera.compose.data.platform.android.AndroidKeyValueStore
 import com.venera.compose.data.prefs.VeneraPreferences
 import com.venera.compose.download.ComicStorageRoot
+import com.venera.compose.gallery.domain.GalleryDownloadLedger
 import com.venera.compose.gallery.domain.GallerySettingsModel
 import com.venera.compose.gallery.domain.GallerySaveFormatHelper
 import com.venera.compose.gallery.domain.GalleryTagCategory
@@ -199,14 +203,33 @@ object GallerySaver {
         return File(dir, "dl-${System.nanoTime()}.bin")
     }
 
+    /**
+     * @param force 强制重新下载：true 时**跳过台账命中**，原图照取、照落一份新的。
+     *   仅跳过"已有就不下"这一道闸；成功后的 `ledger.remember` 照常执行，
+     *   新落点会顶掉台账里那条旧记录，后续普通下载指向的也是这份新的。
+     *   重名由 [GallerySaveTarget.uniqueName] 让位（`名字 (1).jpg`），不会覆盖用户手上的旧文件。
+     */
     suspend fun save(
         context: Context,
         post: GalleryPost,
         title: String? = null,
         userId: Long? = null,
         artistName: String? = null,
+        force: Boolean = false,
     ): Result<Saved> = withContext(Dispatchers.IO) {
         runCatching {
+            // 本机已有这一张：直接交回旧落点，连原图请求和画师解析都不发。
+            // 台账命中会验盘，用户把文件删了就落空、照常重下（见 GalleryDownloadLedger 头注）。
+            // force 是画廊收藏多选条「长按重新下载」那条路：连查都不查，否则这一道会把
+            // GalleryDownloadManager 那边的 force 悄悄抵消掉 —— 两道闸必须一起让开。
+            val ledger = GalleryDownloadLedger(
+                AndroidKeyValueStore(context, GalleryDownloadLedger.STORE_NAME)
+            )
+            if (!force) {
+                ledger.lookup(post) { path -> runCatching { File(path).length() }.getOrDefault(0L) }
+                    ?.let { return@runCatching Saved(it.path, it.bytes) }
+            }
+
             val url = resolveDownloadUrl(context, post)
             val mime = mimeOf(post)
             val prefs = VeneraPreferences.getInstance(context)
@@ -217,6 +240,10 @@ object GallerySaver {
             } else {
                 GallerySaveTarget.directory(context)
             }
+            // 先做权限前置检查，避免已经配置过公共 Download 目录的用户在无权限时
+            // 仍然先下载完整原图，最后才在 File 回落阶段失败。授权页由保存层统一拉起，
+            // 因此画廊首页、收藏、Pixiv 和历史导出都能覆盖到。
+            ensureSharedDirectoryAccess(context, dir)
 
             val wanted = if (post.site == GallerySite.PIXIV) {
                 val formatTpl = prefs.pixivSaveFormat.value
@@ -252,7 +279,7 @@ object GallerySaver {
                 val written = downloadWithRetry(context, url, temp)
                 val path = saveToAlbum(context, dir, name, mime, temp)
                     ?: saveToFile(context, dir, name, mime, temp)
-                Saved(path, written)
+                Saved(path, written).also { ledger.remember(post, it.path, written) }
             } finally {
                 temp.delete()
             }
@@ -388,6 +415,17 @@ object GallerySaver {
         return file.absolutePath
     }
 
+    /** 公共存储目录必须先取得「所有文件访问」；系统页只拉起一次，避免批量下载叠开多个页面。 */
+    private suspend fun ensureSharedDirectoryAccess(context: Context, dir: File) {
+        if (!GallerySaveTarget.needsAllFilesAccess(context, dir) || Environment.isExternalStorageManager()) return
+        withContext(Dispatchers.Main.immediate) {
+            GallerySaveTarget.openAllFilesSettings(context)
+        }
+        throw IOException(
+            "没有「所有文件访问」权限，已打开系统授权页；授权后请重试下载"
+        )
+    }
+
     /**
      * MIME 按**站方给的扩展名**映射。
      *
@@ -415,6 +453,9 @@ object GallerySaver {
  * 是两件事，混在一起就会出现"为了用 MediaStore 而偷偷改目录"。
  */
 internal object GallerySaveTarget {
+
+    @Volatile
+    private var lastPermissionSettingsLaunchAt: Long = 0L
 
     const val DIR_NAME = "图库"
 
@@ -473,6 +514,29 @@ internal object GallerySaveTarget {
             appPrivateRoots = appPrivate.flatMap(::pathForms),
             sharedRoots = sharedStorageRoots(context),
         )
+    }
+
+    /** 打开本应用的「所有文件访问」页；定制 ROM 不支持包名页时退到总列表。 */
+    fun openAllFilesSettings(context: Context) {
+        val now = System.currentTimeMillis()
+        if (now - lastPermissionSettingsLaunchAt < 1500L) return
+        lastPermissionSettingsLaunchAt = now
+        val byPackage = Intent(
+            Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+            Uri.parse("package:${context.packageName}"),
+        )
+        val listOnly = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+        val opened = listOf(byPackage, listOnly).any { intent ->
+            runCatching {
+                context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                true
+            }.getOrDefault(false)
+        }
+        if (!opened) {
+            throw IOException(
+                "打不开系统授权页，请在设置 → 应用 → 特殊应用权限 → 所有文件访问中打开"
+            )
+        }
     }
 
     /**

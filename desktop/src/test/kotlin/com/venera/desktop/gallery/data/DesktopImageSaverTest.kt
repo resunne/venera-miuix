@@ -228,6 +228,26 @@ class DesktopImageSaverTest {
         assertEquals("字节数从盘上取", 100L, result.items.last().bytes)
     }
 
+    // ⑭ 本机已有的那一张直接命中，不再取字节（固定命名档让文件名本身就是身份）。
+    @Test
+    fun `本机已有就不再重下`() {
+        val dir = File(tempRoot, "already").apply { mkdirs() }
+        val file = File(dir, desktopSaveImageFileName(post())).apply { writeBytes(ByteArray(2048) { 7 }) }
+        val hit = checkNotNull(desktopExistingSave(dir, post()))
+        assertEquals(file.absolutePath, hit.path)
+        assertEquals(file.name, hit.name)
+        assertEquals(2048L, hit.bytesOnDisk)
+        assertEquals(1, dir.listFiles()?.size)
+    }
+
+    // ⑮ 0 字节残留不算已下载：那种文件打开是坏的，必须允许重新存。
+    @Test
+    fun `零字节残留不算已下载`() {
+        val dir = File(tempRoot, "zero-residue").apply { mkdirs() }
+        File(dir, desktopSaveImageFileName(post())).writeBytes(ByteArray(0))
+        assertNull(desktopExistingSave(dir, post()))
+    }
+
     private fun stamp(file: File, epochMillis: Long) = Files.setLastModifiedTime(
         file.toPath(),
         java.nio.file.attribute.FileTime.fromMillis(epochMillis),

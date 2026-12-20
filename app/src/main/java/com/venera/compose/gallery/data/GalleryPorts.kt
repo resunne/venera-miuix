@@ -176,9 +176,12 @@ interface GalleryPreferences {
 
     /**
      * 大图页下载成功时是否弹系统 Toast。默认**关**：关掉后静默保存，
-     * 失败提示不受这枚开关影响（见 VeneraPreferences 该条说明）。
+     * 失败提示由 [galleryDownloadFailToast] 单独控制（见 VeneraPreferences 该条说明）。
      */
     val galleryDownloadToast: StateFlow<Boolean>
+
+    /** 大图页下载失败时是否弹系统 Toast。默认**关**：关掉后静默失败。 */
+    val galleryDownloadFailToast: StateFlow<Boolean>
 
     val pixivPreviewQuality: StateFlow<PixivImageQuality>
 }
@@ -247,11 +250,17 @@ interface PixivPreferences {
 
 /** 画廊后台下载任务队列契约端口。 */
 interface GalleryDownloadQueue {
+    /**
+     * @param force 强制重新下载。**true 时不判断本机是否已下过**：既不复用队列里的 COMPLETED
+     *  记录，也不查存图台账，直接取原档再落一份；成功后的新落点照常写回任务与台账。
+     *   普通下载（false）维持原样：已有且文件还在就交回旧结果，不重复占流量。
+     */
     fun enqueue(
         post: GalleryPost,
         title: String? = null,
         userId: Long? = null,
         artistName: String? = null,
+        force: Boolean = false,
         onDone: ((Result<com.venera.compose.gallery.data.GallerySaver.Saved>) -> Unit)? = null,
     ): GalleryDownloadTask
 }

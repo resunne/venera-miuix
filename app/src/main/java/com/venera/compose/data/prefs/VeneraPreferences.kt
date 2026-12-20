@@ -549,7 +549,7 @@ class VeneraPreferences private constructor(private val prefs: KeyValueStore) : 
     /**
      * 大图页下载成功时是否弹系统 Toast。默认**关**：
      * 那条成功提示会压在画面与底栏上停三四秒，连续保存还会排队；关着时静默保存，
-     * 进度由下载钮的波浪环承担。失败提示（含"没有下载通道"）不受这枚开关影响。
+     * 进度由下载钮的波浪环承担。失败提示由 [galleryDownloadFailToast] 单独控制。
      */
     private val _galleryDownloadToast = MutableStateFlow(prefs.getBoolean(KEY_GALLERY_DOWNLOAD_TOAST, false))
     val galleryDownloadToast: StateFlow<Boolean> = _galleryDownloadToast.asStateFlow()
@@ -557,6 +557,19 @@ class VeneraPreferences private constructor(private val prefs: KeyValueStore) : 
     fun setGalleryDownloadToast(on: Boolean) {
         prefs.put(KEY_GALLERY_DOWNLOAD_TOAST, on)
         _galleryDownloadToast.value = on
+    }
+
+    /**
+     * 大图页下载失败时是否弹系统 Toast。默认**关**：
+     * 失败提示同样是压在画面与底栏上的系统 Toast，关着时静默失败（原因仍写日志），
+     * 与成功提示分开两枚 —— 想留失败提醒但不要成功提示的人可以只开这一枚。
+     */
+    private val _galleryDownloadFailToast = MutableStateFlow(prefs.getBoolean(KEY_GALLERY_DOWNLOAD_FAIL_TOAST, false))
+    val galleryDownloadFailToast: StateFlow<Boolean> = _galleryDownloadFailToast.asStateFlow()
+
+    fun setGalleryDownloadFailToast(on: Boolean) {
+        prefs.put(KEY_GALLERY_DOWNLOAD_FAIL_TOAST, on)
+        _galleryDownloadFailToast.value = on
     }
 
     fun setGalleryAnimated(mode: GalleryAnimatedMode) {
@@ -1067,6 +1080,7 @@ class VeneraPreferences private constructor(private val prefs: KeyValueStore) : 
         private const val KEY_GALLERY_HIDE_BOTTOM_BAR = "pref_gallery_hide_bottom_bar"
         private const val KEY_GALLERY_WATERCOLOR_BETA = "pref_gallery_watercolor_beta"
         private const val KEY_GALLERY_DOWNLOAD_TOAST = "pref_gallery_download_toast"
+        private const val KEY_GALLERY_DOWNLOAD_FAIL_TOAST = "pref_gallery_download_fail_toast"
     private const val KEY_PIXIV_WORK_SEAM = "pref_pixiv_work_seam"
     private const val KEY_PIXIV_WORK_DETAILS_IN_FLOW = "pref_pixiv_work_details_in_flow"
     private const val KEY_PIXIV_RESTRICT_DEFAULT = "pref_pixiv_restrict_default"

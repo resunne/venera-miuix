@@ -1,9 +1,12 @@
 package com.venera.compose.gallery
 
 import com.venera.compose.gallery.domain.GalleryForYouRefreshPolicy
+import com.venera.compose.testsupport.RepoSources
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 /**
  * 「猜你喜欢那一屏要不要沿用上次取到的」的判据（批次 O）。
@@ -12,11 +15,9 @@ import org.junit.Test
  *
  * 切 Tab 走 `popUpTo(startDestination){saveState=true}`，画廊那条条目是**被 pop 掉的** ——
  * `NavBackStackEntry` 的 KDoc 明写 pop 时 "ViewModels will be cleared"，而 `saveState`
- * 只救 `rememberSaveable`，救不了 `viewModel()`。于是切回来四个 VM 全是新实例。
- *
- * （[com.venera.compose.gallery.domain.GalleryFeedRefreshPolicy]），
- * 但**猜你喜欢这一屏从来没接上同一套** —— 它连缓存都没有，所以每次进来必发一笔请求。
- * 本轮补的就是那一处遗漏，判据与日榜同一条。
+ * 只救 `rememberSaveable`，救不了条目级 `viewModel()`。旧实现因此每次回来都换四颗新实例。
+ * 现在四颗 VM 改挂 Activity（见本类末尾的接线尺），切 Tab 直接沿用同一份状态；
+ * 这里的磁盘快照与日期判据继续负责**进程重建**后的恢复，两者不互相替代。
  *
  * ## 为什么判据要抽成纯对象
  *
@@ -96,5 +97,71 @@ class GalleryForYouRefreshPolicyTest {
                 hydrated = true, cachedOnEpochDay = null, todayEpochDay = today,
             ),
         )
+    }
+
+    // ── 切主 Tab：保留同一个状态持有者，不依赖新实例再铺一遍缓存 ──
+
+    private fun codeLines(rel: String): List<String> {
+        val file = File(RepoSources.appMain, rel)
+        assertTrue("找不到 $rel，量具失效", file.isFile)
+        return file.readLines().map { it.trim() }
+            .filterNot { it.startsWith("//") || it.startsWith("*") || it.startsWith("/*") }
+    }
+
+    @Test
+    fun `画廊四颗状态都挂Activity作用域且日榜二级页共享`() {
+        val screen = codeLines("com/venera/compose/gallery/ui/GalleryScreen.kt")
+        assertTrue("没有从宿主 Activity 取跨 Tab 的 ViewModelStoreOwner", screen.any {
+            it.contains("context.findActivity() as? ComponentActivity")
+        })
+        assertEquals(
+            "日榜、搜索、反搜、猜你喜欢四颗 VM 都必须跨 Tab 存活",
+            4,
+            screen.count { it.contains("viewModel(viewModelStoreOwner = galleryStateOwner)") },
+        )
+
+        val navigation = codeLines("com/venera/compose/feature/Navigation.kt")
+        assertTrue("日榜二级页也必须共享 Activity 级 VM，不能另起一份重取", navigation.any {
+            it.contains("val dailyOwner = remember(context) { context.findActivity() as? ComponentActivity }")
+        })
+        assertTrue(navigation.any { it.contains("viewModel(viewModelStoreOwner = dailyOwner)") })
+    }
+
+    @Test
+    fun `首页与搜索都先恢复滚动位置再记录首帧`() {
+        val screen = codeLines("com/venera/compose/gallery/ui/GalleryScreen.kt")
+        assertTrue("首页缺少重建后的滚动恢复", screen.any {
+            it.contains("if (target != null) forYouGridState.scrollToItem(target)")
+        })
+        assertTrue("首页恢复前仍会写入首帧 0", screen.any {
+            it.contains("if (!restored || anchor == null) return@collect")
+        })
+        assertTrue("搜索没有从保留下来的 VM 恢复滚动位置", screen.any {
+            it.contains("gridState.scrollToItem(svm.recordedScrollIndex())")
+        })
+        assertTrue("搜索恢复前仍会写入首帧 0", screen.any {
+            it.contains("if (!wallActive || !restored) return@collect")
+        })
+    }
+
+    @Test
+    fun `切Tab不允许借切域名义回顶且首页深度由VM保存`() {
+        val screen = codeLines("com/venera/compose/gallery/ui/GalleryScreen.kt")
+        assertFalse("域没变也会在重组首帧回顶，刚恢复的进度会被再次清掉", screen.any {
+            it.contains("LaunchedEffect(domain) { forYouGridState.scrollToItem(0) }")
+        })
+        assertTrue("真实切域入口缺少回顶", screen.any {
+            it.contains("if (domain != picked) {")
+        })
+        assertTrue("首页恢复没有使用 Activity 级 VM 的内容锚", screen.any {
+            it.contains("SavedWallDepth(fvm.wallDepthAnchor, fvm.wallDepthIndex)")
+        })
+        assertTrue("首页滚动记录没有写回 Activity 级 VM", screen.any {
+            it.contains("fvm.wallDepthIndex = index")
+        })
+
+        val viewModel = codeLines("com/venera/compose/gallery/ui/GalleryForYouViewModel.kt")
+        assertTrue(viewModel.any { it.contains("var wallDepthAnchor by mutableLongStateOf(-1L)") })
+        assertTrue(viewModel.any { it.contains("var wallDepthIndex by mutableIntStateOf(0)") })
     }
 }

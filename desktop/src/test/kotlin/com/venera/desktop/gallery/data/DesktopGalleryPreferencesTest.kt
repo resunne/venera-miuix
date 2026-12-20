@@ -129,6 +129,7 @@ class DesktopGalleryPreferencesTest {
         assertEquals(false, p.galleryBlockAi.value)
         assertEquals(true, p.galleryAiBadge.value)
         assertEquals("下载完成提示在桌面恒关（桌面不编大图页、没有系统 Toast）", false, p.galleryDownloadToast.value)
+        assertEquals("下载失败提示在桌面恒关（同上）", false, p.galleryDownloadFailToast.value)
         dir.deleteRecursively()
     }
 

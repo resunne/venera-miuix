@@ -5,6 +5,7 @@ import com.venera.compose.components.LocalWindowWidthDp
 import android.content.Intent
 import android.os.Build
 import android.view.HapticFeedbackConstants
+import androidx.activity.ComponentActivity
 import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.EnterTransition
@@ -104,6 +105,7 @@ import com.venera.compose.data.platform.NavigationBarStyle
 import com.venera.compose.ui.tokens.LocalBottomBarClearance
 import com.venera.compose.ui.tokens.VeneraSpacing
 import com.venera.compose.data.prefs.VeneraPreferences
+import com.venera.compose.findActivity
 import com.venera.compose.reader.ReaderSession
 import com.venera.compose.reader.VeneraReaderScreen
 import kotlinx.serialization.Serializable
@@ -226,6 +228,18 @@ import androidx.compose.material3.IconButton
     val keyword: String? = null,
 )
 @Serializable data object DownloadRoute
+
+/**
+ * 云同步记录主 Tab：本机发起过的上传/下载流水（时间倒序，含进度与结果）。
+ * 与设置里的 WebDAV 配置页是两回事 —— 配置在设置 Activity，这里只讲发生过什么。
+ */
+@Serializable data object CloudSyncRoute
+
+/**
+ * 云数据二级页：网盘目录里此刻存在的全部备份（时间倒序）。
+ * 算 CLOUD_SYNC 的子页，底栏不消失。
+ */
+@Serializable data object CloudDataRoute
 
 /** 详情页的入口载荷。S2 会改成「带 sourceKey+comicId，由 ViewModel 拉真详情」，现在先保持行为一致。 */
 @Serializable data class CoverViewerRoute(val coverUrl: String, val title: String)
@@ -506,6 +520,7 @@ private fun routeFor(tab: VeneraNavTab): Any = when (tab) {
     VeneraNavTab.SEARCH -> SearchRoute
     VeneraNavTab.GALLERY -> GalleryRoute
     VeneraNavTab.DOWNLOADS -> DownloadRoute
+    VeneraNavTab.CLOUD_SYNC -> CloudSyncRoute
 }
 
 /**
@@ -533,6 +548,8 @@ private fun NavDestination.tabIndex(): Int? {
         // 探索：搜索页的"探索"分段（虚拟槽位，见函数头注）。
         hasRoute(ExploreRoute::class) -> 15
         hasRoute(DownloadRoute::class) -> 40
+        hasRoute(CloudSyncRoute::class) -> 50
+        hasRoute(CloudDataRoute::class) -> 50
         else -> return null
     }
     return slot
@@ -573,6 +590,7 @@ private fun titleFor(tab: VeneraNavTab): String = when (tab) {
     VeneraNavTab.SEARCH -> "搜索与发现"
     VeneraNavTab.GALLERY -> "画廊"
     VeneraNavTab.DOWNLOADS -> "下载与本地"
+    VeneraNavTab.CLOUD_SYNC -> "云同步记录"
 }
 
 private fun NavHostController.gotoTab(tab: VeneraNavTab) {
@@ -643,6 +661,9 @@ fun VeneraComposeApp() {
         // —— 用户读到的现在是"同一个页面的另一个分段"，不再是第五格。
         destination.hasRoute(ExploreRoute::class) -> VeneraNavTab.SEARCH
         destination.hasRoute(DownloadRoute::class) -> VeneraNavTab.DOWNLOADS
+        destination.hasRoute(CloudSyncRoute::class) -> VeneraNavTab.CLOUD_SYNC
+        // 云数据是云同步记录往下走的一层：底栏不消失，切页动画沿用同一槽位。
+        destination.hasRoute(CloudDataRoute::class) -> VeneraNavTab.CLOUD_SYNC
         // 子页一律 currentTab = null（底栏与壳顶栏隐藏）。设置主页与漫画源管理已搬进
         // SettingsActivity / SettingsSubActivity，走系统跨 activity 转场，不再是本图的目的地。
         else -> null
@@ -1085,22 +1106,10 @@ fun VeneraComposeApp() {
                         }
                     }
                     composable<GalleryDailyRoute> {
-                        // 「每日热门」二级页：**复用首页那一个 `GalleryViewModel`**。
-                        //
-                        // 不新开 `viewModel()` 的理由有两条，都不是省事：
-                        // 1. 新实例会让这一页重新联网拉一遍同一份日榜（同一个池子、等两次网络）；
-                        // 2. 「换一批」是**零请求的本地重排**，它吃的正是首页那份**原始池**
-                        //    （`GalleryViewModel.pools`）—— 新实例手上没有池子，按下去只能真取一次。
-                        //
-                        // 取同一个实例的唯一办法是借用 `GalleryRoute` 那个返回栈条目作 owner：
-                        // 本项目其余二级页没有"与主 Tab 共享 VM"的需求，所以这是第一处。
-                        // ⚠️ 深链直接落到这一页时 `GalleryRoute` 条目不存在，`getBackStackEntry`
-                        // 会抛 IllegalArgumentException —— 所以先 `runCatching`，取不到就退化成
-                        // 自己的实例（那一档只有"冷启动直达"一种，联网拉一遍是可接受的代价，
-                        // 总比崩掉好）。
-                        val dailyOwner = remember(navController) {
-                            runCatching { navController.getBackStackEntry(GalleryRoute) }.getOrNull()
-                        }
+                        // 「每日热门」二级页与首页复用同一个 Activity 级 GalleryViewModel。
+                        // 主墙的四颗 VM 都挂在这个作用域：切底部 Tab 不会清掉，二级页也不会另起一份
+                        // 重拉日榜；「换一批」继续读同一组 pools。深链直达时若还没有实例，这里会创建它。
+                        val dailyOwner = remember(context) { context.findActivity() as? ComponentActivity }
                         val dailyViewModel: GalleryViewModel = if (dailyOwner != null) {
                             viewModel(viewModelStoreOwner = dailyOwner)
                         } else {
@@ -1255,6 +1264,30 @@ fun VeneraComposeApp() {
                                     haptic()
                                     shell.pendingSession = session
                                     navController.navigate(ReaderRoute)
+                                },
+                            )
+                        }
+                    }
+                    composable<CloudSyncRoute> {
+                        CoverTransitionHost(animatedVisibilityScope = this) {
+                            CloudSyncRecordsScreen(
+                                onOpenConfig = {
+                                    haptic()
+                                    context.openSettingsSubScreen(SettingsSubScreen.SYNC)
+                                },
+                                onOpenCloudData = {
+                                    haptic()
+                                    navController.navigate(CloudDataRoute)
+                                },
+                            )
+                        }
+                    }
+                    composable<CloudDataRoute> {
+                        CoverTransitionHost(animatedVisibilityScope = this) {
+                            CloudDataScreen(
+                                onBack = {
+                                    haptic()
+                                    navController.popBackStack()
                                 },
                             )
                         }

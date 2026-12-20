@@ -4,6 +4,7 @@ import android.content.Context
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import com.venera.compose.data.platform.android.AndroidKeyValueStore
+import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -118,19 +119,34 @@ class GalleryDownloadManager private constructor(private val context: Context) :
      *
      * 任务表里已有这条的 COMPLETED 记录时直接把旧结果交回 [onDone]，不发起网络请求。
      * 判据是「站 + 帖 id + 多图页序」—— 同帖第 3 页和第 5 页互不算重复。
+     * 那条 COMPLETED 还必须在盘上找得到文件；文件被删就撤掉旧记录重新下，不交回打不开的路径。
      * 失败/进行中的任务不拦：失败的重下是「重新下载」，进行中再点由信号量与唯一 taskId 兜住。
+     * 绕过本队列直接调 `GallerySaver.save` 的那几处（历史页批量导出）由存图件自己的台账兜住。
+     *
+     * [force] = true 是画廊收藏多选条「长按重新下载」走的那条路：**两道已下载判据都不看** ——
+     * 这里不复用 COMPLETED，[GallerySaver.save] 那边也不查台账，原图必重新取一遍。
+     * 旧的那条 COMPLETED 记录照旧撤掉（否则新落点会被旧记录挡在后面），新的落点由
+     * [updateTaskResult] 与存图台账照常记下 —— 强制只影响"要不要下"，不影响"下完怎么记"。
      */
     override fun enqueue(
         post: GalleryPost,
         title: String?,
         userId: Long?,
         artistName: String?,
+        force: Boolean,
         onDone: ((Result<GallerySaver.Saved>) -> Unit)?,
     ): GalleryDownloadTask {
         val duplicate = _tasks.value.firstOrNull {
             it.status == GalleryDownloadStatus.COMPLETED && dedupKeyOf(it.post) == dedupKeyOf(post)
         }
-        if (duplicate != null) {
+        // 队列说「下完了」不等于盘上还有那张：用户会自己删文件、换下载目录。
+        // 旧路径不在了就撤掉那条陈旧记录，让它重新走 GallerySaver.save（那边的台账也会验盘），
+        // 否则按钮永远命中 COMPLETED 而交回一个打不开的路径，用户连重下的入口都摸不到。
+        // force 时连查盘都省了：用户要的就是"重新下一遍"，盘上有没有都与该次决定无关。
+        val stillOnDisk = !force && duplicate?.localPath?.let { path ->
+            runCatching { File(path).length() > 0L }.getOrDefault(false)
+        } == true
+        if (duplicate != null && stillOnDisk) {
             onDone?.let { callback ->
                 scope.launch {
                     withContext(Dispatchers.Main) {
@@ -139,6 +155,10 @@ class GalleryDownloadManager private constructor(private val context: Context) :
                 }
             }
             return duplicate
+        }
+        if (duplicate != null) {
+            _tasks.value = _tasks.value.filterNot { it.id == duplicate.id }
+            saveTasks()
         }
 
         val taskId = "${post.site.routeKey}-${post.id}-${System.currentTimeMillis()}"
@@ -172,6 +192,7 @@ class GalleryDownloadManager private constructor(private val context: Context) :
                 title = title,
                 userId = userId,
                 artistName = artistName,
+                force = force,
             )
         }
 

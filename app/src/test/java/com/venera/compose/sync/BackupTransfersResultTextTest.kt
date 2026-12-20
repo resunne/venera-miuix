@@ -28,6 +28,10 @@ class BackupTransfersResultTextTest {
         galleryFollows: Int = 0,
         sourceAccounts: Int = 0,
         sourceAccountsSkipped: Int = 0,
+        preferences: Int = 0,
+        cookieHosts: Int = 0,
+        sourceScripts: Int = 0,
+        sourceScriptsSkipped: Int = 0,
     ) = BackupSummary(
         historyCount = history,
         favoriteCount = favorite,
@@ -43,6 +47,10 @@ class BackupTransfersResultTextTest {
         galleryFollowCount = galleryFollows,
         sourceAccountCount = sourceAccounts,
         sourceAccountSkipped = sourceAccountsSkipped,
+        preferenceCount = preferences,
+        cookieHostCount = cookieHosts,
+        sourceScriptCount = sourceScripts,
+        sourceScriptSkipped = sourceScriptsSkipped,
     )
 
     @Test
@@ -64,6 +72,9 @@ class BackupTransfersResultTextTest {
         assertFalse(text, text.contains("画廊收藏"))
         assertFalse(text, text.contains("关注画师"))
         assertFalse(text, text.contains("漫画源账号"))
+        assertFalse(text, text.contains("偏好设置"))
+        assertFalse(text, text.contains("全局 Cookie"))
+        assertFalse(text, text.contains("源脚本"))
     }
 
     @Test
@@ -130,5 +141,16 @@ class BackupTransfersResultTextTest {
         )
         assertTrue(text, text.contains("1 条屏蔽规则写法有误"))
         assertTrue(text, text.contains("2 个源的账号"))
+    }
+
+    @Test
+    fun `整机状态三栏恢复后要说清，偏好重启才生效`() {
+        val text = BackupTransfers.describeResult(
+            summary(preferences = 42, cookieHosts = 3, sourceScripts = 7, sourceScriptsSkipped = 1)
+        )
+        assertTrue(text, text.contains("偏好设置 42 项（重启后生效）"))
+        assertTrue(text, text.contains("全局 Cookie 3 个域名桶"))
+        assertTrue(text, text.contains("源脚本 7 份"))
+        assertTrue(text, text.contains("另有 1 份源脚本写法有误"))
     }
 }

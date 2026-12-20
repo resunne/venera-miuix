@@ -53,8 +53,8 @@ import kotlinx.coroutines.withContext
  *
  * **不是**新开一个 `viewModel()`：那会让二级页重新联网拉一遍同一份日榜
  * （用户从首页点进来看到的是同一个池子，等两次网络毫无意义），
- * 而"换一批"在本地重排也要那份**原始池**。所以调用方按 `GalleryRoute` 的返回栈条目
- * 作 owner 取同一个实例，见 `Navigation.kt` 那个 composable（`dailyViewModel`）。
+ * 而"换一批"在本地重排也要那份**原始池**。所以调用方与首页一样按 Activity 作 owner
+ * 取同一个实例，切主 Tab 也不会清掉，见 `Navigation.kt` 那个 composable（`dailyViewModel`）。
  *
  * ## 「换一批」在这儿（不在首页）
  *

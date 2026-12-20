@@ -3,7 +3,9 @@ package com.venera.compose.gallery
 import com.venera.compose.gallery.data.GalleryPost
 import com.venera.compose.gallery.data.GallerySite
 import com.venera.compose.gallery.ui.GalleryViewerQueue
+import com.venera.compose.gallery.ui.viewerReturnItemIndex
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -66,5 +68,33 @@ class GalleryViewerQueueTest {
         GalleryViewerQueue.set(emptyList())
 
         assertTrue(GalleryViewerQueue.snapshot(GallerySite.YANDERE, 5).isEmpty())
+    }
+
+    @Test
+    fun `大图当前作品读走即清且新墙不继承旧位置`() {
+        val wall = listOf(post(GallerySite.YANDERE, 1), post(GallerySite.YANDERE, 2))
+        GalleryViewerQueue.set(wall)
+        GalleryViewerQueue.reportViewedUid(wall[1].uid)
+
+        assertEquals(wall[1].uid, GalleryViewerQueue.consumeViewedUid())
+        assertNull("同一笔位置不能重复滚动", GalleryViewerQueue.consumeViewedUid())
+
+        GalleryViewerQueue.reportViewedUid(wall[0].uid)
+        GalleryViewerQueue.set(listOf(post(GallerySite.GELBOORU, 9)))
+        assertNull("打开新墙必须清掉上一面墙的位置", GalleryViewerQueue.consumeViewedUid())
+    }
+
+    @Test
+    fun `返回落点按作品身份查找并计入网格前导项`() {
+        val wall = listOf(
+            post(GallerySite.YANDERE, 1),
+            post(GallerySite.GELBOORU, 1),
+            post(GallerySite.YANDERE, 2),
+        )
+
+        assertEquals(6, viewerReturnItemIndex(wall, wall[2].uid, leadingItemCount = 4))
+        assertEquals(1, viewerReturnItemIndex(wall, wall[1].uid, leadingItemCount = 0))
+        assertNull(viewerReturnItemIndex(wall, "yande.re:999", leadingItemCount = 4))
+        assertNull(viewerReturnItemIndex(wall, wall[0].uid, leadingItemCount = -1))
     }
 }

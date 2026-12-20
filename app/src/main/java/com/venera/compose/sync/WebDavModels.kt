@@ -5,7 +5,15 @@ data class WebDavConfig(
     val username: String = "",
     val password: String = "",
     val remotePath: String = "/Venera/",
-    val autoSync: Boolean = false
+    val autoSync: Boolean = false,
+    /** 自动同步周期（分钟）；周期任务会钳到 WorkManager 下限 15 分钟。 */
+    val autoSyncIntervalMinutes: Long = 60L,
+    /** 自动同步沿用界面上选的账号档，存枚举名而不是序号（加档位不错位）。 */
+    val sourceAccountMode: String = SourceAccountMode.NONE.name,
+    /** 整机状态三栏：默认全关，凭据/脚本不该因为配了一次网盘就被顺手打包。 */
+    val includePreferences: Boolean = false,
+    val includeCookies: Boolean = false,
+    val includeSourceScripts: Boolean = false,
 )
 
 data class WebDavFileItem(
@@ -56,7 +64,15 @@ data class BackupSummary(
      * 归档里带了账号、但本机没装那个源因而跳过的数量。
      * 不说出来，用户看到的就是"导入成功，但登录态没回来"，只会以为备份是坏的。
      */
-    val sourceAccountSkipped: Int
+    val sourceAccountSkipped: Int,
+    /** 恢复到的偏好键数（0 也可能是「这一栏没进包」，不是「用户没设过偏好」）。 */
+    val preferenceCount: Int,
+    /** 恢复到的 Cookie 域名桶数。 */
+    val cookieHostCount: Int,
+    /** 恢复到的漫画源脚本数。 */
+    val sourceScriptCount: Int,
+    /** 归档带了脚本、但本机解析/安装失败而跳过的数量。 */
+    val sourceScriptSkipped: Int,
 ) {
     /** 跳过要说得出：静默少恢复几条，用户只会以为"屏蔽不知怎么失效了"。 */
     val skippedNotice: String?
@@ -65,6 +81,9 @@ data class BackupSummary(
             if (foreignSkipped > 0) add("另有 $foreignSkipped 条来源未知（本机没装该源），没有导入")
             if (sourceAccountSkipped > 0) {
                 add("另有 $sourceAccountSkipped 个源的账号因本机未安装该源而没有恢复")
+            }
+            if (sourceScriptSkipped > 0) {
+                add("另有 $sourceScriptSkipped 份源脚本写法有误，没有安装")
             }
         }.takeIf { it.isNotEmpty() }?.joinToString("；")
 }
